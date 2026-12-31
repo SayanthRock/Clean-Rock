@@ -14,9 +14,15 @@ Real phone cleaning app for Android, made by **Sayanth Rock**.
 - Storage overview with real used/free percentages, all storage volumes (SD card too)
 - Percentages everywhere real: storage, RAM, cache share, junk share, category breakdown
 - Top storage apps (all time) and top apps today, with real sizes and percentages
+- **Clear cache automatically, quickly (one tap on Home):** own cache + safe junk
+  instantly, and every app's cache through root or Shizuku (`pm trim-caches` in the
+  shell process) when ready; real storage usage, cache total and measured freed size
+- **Auto-touch clear (Apps):** with root/Shizuku the phone itself opens each app
+  (largest cache first), taps Storage → Clear cache, then the next app — progress
+  count, stop button, only exact "Clear cache" is tapped, never Clear storage/data
 - **Clear all app cache easily inside Clean Rock:**
-  - Root: one tap, Android's own `pm trim-caches`
-  - No root, guided: Clean Rock opens each app, you tap Storage → Clear cache,
+  - Root/Shizuku: one tap, Android's own `pm trim-caches`
+  - No root/Shizuku, guided: Clean Rock opens each app, you tap Storage → Clear cache,
     it measures the real freed size and opens the next app
 - Storage clean options: junk, APK files, temp/log, thumbnails, large files (50 MB+),
   duplicates (full-file hash, first copy kept), empty folders — search + filters,
@@ -26,7 +32,7 @@ Real phone cleaning app for Android, made by **Sayanth Rock**.
   boost clean, unused apps (90+ days) with uninstall, software update and battery settings
 - **Automatic system clear (priority, top of Home):** one switch + Clean system now;
   daily/weekly schedule at your chosen time; own cache +
-  safe junk, root trim of all app caches on rooted phones, notification with real freed size
+  safe junk, root/Shizuku trim of all app caches when ready, notification with real freed size
 - Image cleaning: screenshots, WhatsApp/camera/download images, large (5 MB+) and old (1 year+) images with thumbnails and percentages
 - RAM free (real only): stops background processes, measured before/after, no fake boost numbers
 - Home-screen widget: real storage % used and free space
@@ -36,12 +42,13 @@ Real phone cleaning app for Android, made by **Sayanth Rock**.
 
 ## Honest limits
 - Android does not let a normal app clear another app's cache directly. No honest app can.
-  Clean Rock's real routes are root one-tap and the guided queue.
-  (1.1.0 had an auto-tap helper; Google Play Protect blocked installing it,
-  so 1.1.1 removed it completely — no screen-reading permission at all.)
-- Shizuku alone does not give a cache-clear API for other apps on stock Android.
+  Clean Rock's real automatic routes are root and Shizuku (shell `pm trim-caches`,
+  plus shell auto-touch); otherwise the guided queue.
+  (1.1.0 had an accessibility auto-tap helper; Google Play Protect blocked installing it,
+  so it was removed completely and is not coming back — no screen-reading permission at all.
+  Auto-touch now goes through root/Shizuku shell, which installs cleanly.)
 - RAM "boosters" are fake; Clean Rock shows real RAM and does not kill apps.
-- Auto clean never deletes APK, large or duplicate files, and without root it cannot
+- Auto clean never deletes APK, large or duplicate files, and without root/Shizuku it cannot
   clear other apps' cache in the background.
 
 ## Build

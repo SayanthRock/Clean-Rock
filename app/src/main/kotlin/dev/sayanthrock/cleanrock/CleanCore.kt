@@ -34,6 +34,8 @@ object Prefs {
     fun setIntervalDays(c: Context, v: Int) = p(c).edit().putInt("days", v).apply()
     fun rootTrim(c: Context) = p(c).getBoolean("rootTrim", false)
     fun setRootTrim(c: Context, v: Boolean) = p(c).edit().putBoolean("rootTrim", v).apply()
+    fun shizukuTrim(c: Context) = p(c).getBoolean("shizukuTrim", false)
+    fun setShizukuTrim(c: Context, v: Boolean) = p(c).edit().putBoolean("shizukuTrim", v).apply()
     fun lastClean(c: Context) = p(c).getLong("last", 0L)
     fun setLastClean(c: Context, v: Long) = p(c).edit().putLong("last", v).apply()
     fun totalCleaned(c: Context) = p(c).getLong("total", 0L)
@@ -344,8 +346,22 @@ class AutoCleanReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val pending = goAsync()
         Thread {
-            var freed = cleanOwnCache(context) + cleanSafeJunk()
-            if (Prefs.rootTrim(context)) rootTrimCaches()
+            // Scheduled automatic clear: same quick flow as the one-tap
+            // button. Root/Shizuku trim every app's cache when enabled and
+            // ready; freed size is measured from real cache before/after.
+            val cacheBefore = totalAppCache(context)
+            val ownFreed = cleanOwnCache(context)
+            val junkFreed = cleanSafeJunk()
+            var trimmed = false
+            if (Prefs.rootTrim(context) && isRooted()) trimmed = rootTrimCaches().first
+            if (!trimmed && Prefs.shizukuTrim(context) &&
+                shizukuState(context) == ShizukuState.READY)
+                trimmed = shizukuTrimBlocking(context).first
+            if (trimmed) Thread.sleep(1200)
+            val cacheAfter = totalAppCache(context)
+            val cacheFreed = if (cacheBefore >= 0 && cacheAfter >= 0)
+                (cacheBefore - cacheAfter).coerceAtLeast(0) else -1L
+            var freed = if (cacheFreed >= 0) cacheFreed + junkFreed else ownFreed + junkFreed
             Prefs.setLastClean(context, System.currentTimeMillis())
             Prefs.addCleaned(context, freed)
             notify(context, freed)
