@@ -14,5 +14,6 @@ interface ICacheTrimService {
     String tap(int x, int y) = 3;
     String pressBack() = 4;
     String openAppInfo(String pkg) = 5;
+    String swipe(int x1, int y1, int x2, int y2) = 6;
     void destroy() = 16777114;
 }
