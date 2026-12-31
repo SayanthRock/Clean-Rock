@@ -1,7 +1,14 @@
 package dev.sayanthrock.cleanrock
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.os.Build
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
@@ -33,11 +40,10 @@ import kotlin.coroutines.resume
 /** Runs in the Shizuku shell process. No-arg constructor: Shizuku creates it. */
 class CacheTrimService : ICacheTrimService.Stub() {
     private fun exec(vararg cmd: String): String = try {
-        val p = Runtime.getRuntime().exec(cmd)
+        val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
         val out = p.inputStream.bufferedReader().readText()
-        val err = p.errorStream.bufferedReader().readText()
         val code = p.waitFor()
-        "$code|${(out + err).trim()}"
+        "$code|${out.trim()}"
     } catch (e: Exception) {
         "-1|${e.message ?: "exec failed"}"
     }
@@ -52,7 +58,11 @@ class CacheTrimService : ICacheTrimService.Stub() {
     override fun pressBack(): String = exec("input", "keyevent", "4")
 
     override fun openAppInfo(pkg: String): String = exec("am", "start", "-a",
-        "android.settings.APPLICATION_DETAILS_SETTINGS", "-d", "package:$pkg")
+        "android.settings.APPLICATION_DETAILS_SETTINGS", "-d", "package:$pkg",
+        "-f", "0x10000000")
+
+    override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int): String = exec(
+        "input", "swipe", x1.toString(), y1.toString(), x2.toString(), y2.toString(), "300")
 
     override fun destroy() {
         kotlin.system.exitProcess(0)
@@ -73,7 +83,7 @@ fun shizukuState(c: Context): ShizukuState {
 
 private fun userServiceArgs(c: Context) = Shizuku.UserServiceArgs(
     ComponentName(c.packageName, CacheTrimService::class.java.name)
-).daemon(false).processNameSuffix("cachetrim").debuggable(false).version(1)
+).daemon(false).processNameSuffix("cachetrim").debuggable(false).version(2)
 
 /** Shell commands, via root (su) or via the Shizuku shell process. */
 interface ShellRunner {
@@ -82,6 +92,7 @@ interface ShellRunner {
     fun tap(x: Int, y: Int)
     fun pressBack()
     fun openAppInfo(pkg: String)
+    fun swipe(x1: Int, y1: Int, x2: Int, y2: Int)
 }
 
 private fun parseExec(r: String?): Pair<Boolean, String> {
@@ -98,7 +109,10 @@ class RootShell : ShellRunner {
     override fun tap(x: Int, y: Int) { runRoot("input tap $x $y") }
     override fun pressBack() { runRoot("input keyevent 4") }
     override fun openAppInfo(pkg: String) {
-        runRoot("am start -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:$pkg")
+        runRoot("am start -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:$pkg -f 0x10000000")
+    }
+    override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int) {
+        runRoot("input swipe $x1 $y1 $x2 $y2 300")
     }
 }
 
@@ -108,7 +122,16 @@ class ShizukuShell(private val svc: ICacheTrimService) : ShellRunner {
     override fun tap(x: Int, y: Int) { runCatching { svc.tap(x, y) } }
     override fun pressBack() { runCatching { svc.pressBack() } }
     override fun openAppInfo(pkg: String) { runCatching { svc.openAppInfo(pkg) } }
+    override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int) {
+        runCatching { svc.swipe(x1, y1, x2, y2) }
+    }
 }
+
+/** True when a su binary exists (no prompt; the prompt comes on real use). */
+fun suBinaryExists(): Boolean = listOf(
+    "/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su",
+    "/data/adb/magisk/magisk", "/system/bin/magisk"
+).any { java.io.File(it).exists() }
 
 /** Bind the Shizuku UserService, run [block] on a worker thread, unbind. */
 fun <T> withShizukuShell(c: Context, timeoutSec: Long = 120, block: (ShellRunner) -> T): T? {
@@ -143,26 +166,30 @@ fun shizukuTrimBlocking(c: Context, timeoutSec: Long = 40): Pair<Boolean, String
         ?: (false to "Shizuku not ready or did not answer.")
 
 /**
- * Find a tappable label in a uiautomator dump. Exact text match only,
- * in the caller's preference order. Returns centre coordinates.
- * Safety: callers only ever pass "Storage…" / "Clear cache" labels;
- * "Clear storage" / "Clear data" are never matched (exact match, and
- * any label containing "clear storage"/"clear data" is skipped).
+ * Find a tappable label in a uiautomator dump (text or content-desc).
+ * Exact match only, caller's preference order. Returns centre + enabled.
+ * Safety: "Clear storage" / "Clear data" are never matched.
  */
-fun findLabelCentre(dump: String, labels: List<String>): Pair<Int, Int>? {
+fun findLabel(dump: String, labels: List<String>): Triple<Int, Int, Boolean>? {
     if (dump.isEmpty()) return null
-    val node = Regex("""text="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"""")
-    val found = HashMap<String, Pair<Int, Int>>()
+    val node = Regex("""<node[^>]*>""")
+    val found = LinkedHashMap<String, Triple<Int, Int, Boolean>>()
     for (m in node.findAll(dump)) {
-        val text = m.groupValues[1].trim()
-        val lower = text.lowercase()
-        if (lower.contains("clear storage") || lower.contains("clear data")) continue
-        val (x1, y1, x2, y2) = m.groupValues.drop(2).map { it.toInt() }
+        val s = m.value
+        fun attr(name: String) = Regex("""$name="([^"]*)"""").find(s)?.groupValues?.get(1) ?: ""
+        val bounds = Regex("""bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"""").find(s) ?: continue
+        val (x1, y1, x2, y2) = bounds.groupValues.drop(1).map { it.toInt() }
         if (x2 <= x1 || y2 <= y1) continue
-        if (text !in found) found[text] = (x1 + x2) / 2 to (y1 + y2) / 2
+        val enabled = attr("enabled") != "false"
+        for (raw in listOf(attr("text"), attr("content-desc"))) {
+            val text = raw.trim()
+            if (text.isEmpty()) continue
+            val lower = text.lowercase()
+            if (lower.contains("clear storage") || lower.contains("clear data")) continue
+            if (text !in found) found[text] = Triple((x1 + x2) / 2, (y1 + y2) / 2, enabled)
+        }
     }
     for (label in labels) found[label]?.let { return it }
-    // Case-insensitive exact fallback (OEM capitalisation differences).
     for (label in labels) {
         found.entries.firstOrNull { it.key.equals(label, ignoreCase = true) }
             ?.let { return it.value }
@@ -170,65 +197,260 @@ fun findLabelCentre(dump: String, labels: List<String>): Pair<Int, Int>? {
     return null
 }
 
-@Volatile var autoTouchStop = false
+fun findLabelCentre(dump: String, labels: List<String>): Pair<Int, Int>? =
+    findLabel(dump, labels)?.let { it.first to it.second }
 
-data class AutoTouchResult(val freedMeasured: Long, val done: Int, val total: Int, val skipped: Int)
+/** Screen size from dump bounds (max right/bottom), for safe swipes. */
+private fun screenSize(dump: String): Pair<Int, Int> {
+    var mx = 0; var my = 0
+    for (m in Regex("""bounds="\[\d+,\d+\]\[(\d+),(\d+)\]"""").findAll(dump)) {
+        mx = maxOf(mx, m.groupValues[1].toInt()); my = maxOf(my, m.groupValues[2].toInt())
+    }
+    return (if (mx > 0) mx else 1080) to (if (my > 0) my else 2400)
+}
+
+/** True when the dump is really a Settings screen, not Clean Rock itself. */
+private fun isSettingsDump(dump: String): Boolean {
+    if (!dump.contains("<hierarchy")) return false
+    if (dump.contains("package=\"dev.sayanthrock.cleanrock\"")) return false
+    return dump.contains("settings", ignoreCase = true) ||
+        findLabel(dump, listOf("App info", "Storage & cache", "Storage usage", "Clear cache")) != null
+}
 
 /**
- * Auto-touch clear: the screen is touched by the phone itself.
- * For each app (largest cache first): open App info, read the real
- * screen layout, tap Storage, tap Clear cache, go back. Only exact
- * "Clear cache" is ever tapped — never Clear storage/data, so logins
- * and files stay. Needs root or Shizuku; a normal phone cannot do
- * this (and the accessibility way made Play Protect block install).
- * Blocking: call on IO. [onProgress] gets (done, total, label, freed).
+ * Auto-touch controls. The queue runs while Settings is in front, so
+ * Stop / Pause / Skip live in an ongoing notification (always visible
+ * in the shade + status bar) and as buttons inside Clean Rock.
+ */
+object AutoTouchControl {
+    @Volatile var stop = false
+    @Volatile var paused = false
+    @Volatile var skip = false
+    @Volatile var running = false
+    private const val NOTIF_ID = 77
+    private const val CHANNEL = "auto_touch"
+
+    fun reset() { stop = false; paused = false; skip = false }
+
+    private fun action(c: Context, act: String, code: Int): PendingIntent {
+        val i = Intent(c, AutoTouchActionReceiver::class.java).setAction(act)
+        return PendingIntent.getBroadcast(
+            c, code, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    fun show(c: Context, done: Int, total: Int, label: String, freed: Long) {
+        runCatching {
+            val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(NotificationChannel(
+                    CHANNEL, "Automatic cache clear", NotificationManager.IMPORTANCE_LOW))
+            }
+            val open = PendingIntent.getActivity(
+                c, 70, Intent(c, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val title = if (paused) "Automatic clear paused" else "Clearing cache automatically"
+            val text = "$done/$total • $label • freed ${fmt(freed)} — tap Stop to cancel"
+            val b = if (Build.VERSION.SDK_INT >= 26)
+                Notification.Builder(c, CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(c)
+            val n = b.setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setContentTitle(title).setContentText(text)
+                .setStyle(Notification.BigTextStyle().bigText(text))
+                .setOngoing(true).setOnlyAlertOnce(true)
+                .setProgress(total.coerceAtLeast(1), done, false)
+                .setContentIntent(open)
+                .addAction(0, "Stop", action(c, "dev.sayanthrock.cleanrock.AUTO_STOP", 71))
+                .addAction(0, if (paused) "Resume" else "Pause",
+                    action(c, "dev.sayanthrock.cleanrock.AUTO_PAUSE", 72))
+                .addAction(0, "Skip app", action(c, "dev.sayanthrock.cleanrock.AUTO_SKIP", 73))
+                .build()
+            nm.notify(NOTIF_ID, n)
+        }
+    }
+
+    fun cancel(c: Context) {
+        runCatching {
+            (c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                .cancel(NOTIF_ID)
+        }
+    }
+}
+
+class AutoTouchActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        when (intent.action) {
+            "dev.sayanthrock.cleanrock.AUTO_STOP" -> {
+                AutoTouchControl.stop = true; AutoTouchControl.paused = false
+            }
+            "dev.sayanthrock.cleanrock.AUTO_PAUSE" ->
+                AutoTouchControl.paused = !AutoTouchControl.paused
+            "dev.sayanthrock.cleanrock.AUTO_SKIP" -> {
+                AutoTouchControl.skip = true; AutoTouchControl.paused = false
+            }
+        }
+    }
+}
+
+// Back-compat name used by older UI code paths.
+var autoTouchStop: Boolean
+    get() = AutoTouchControl.stop
+    set(v) { AutoTouchControl.stop = v }
+
+data class AutoTouchResult(
+    val freedMeasured: Long, val done: Int, val total: Int,
+    val skipped: Int, val stopped: Boolean = false
+)
+
+/**
+ * Auto-touch clear: the phone itself does app → Storage → Clear cache,
+ * one app after another, largest cache first. Scrolls App info /
+ * Storage pages when the label is below the fold (ColorOS), waits for
+ * the real Settings screen (never taps Clean Rock's own UI), confirms
+ * a cache-only dialog if one appears, and verifies the cache really
+ * dropped. Only exact "Clear cache" is tapped — never Clear storage.
+ * Stop/Pause/Skip via AutoTouchControl (notification + in-app buttons).
+ * Blocking: call on IO.
  */
 fun autoTouchClear(
     c: Context, queue: List<AppCache>, shell: ShellRunner,
     onProgress: (Int, Int, String, Long) -> Unit
 ): AutoTouchResult {
-    autoTouchStop = false
+    AutoTouchControl.reset()
+    AutoTouchControl.running = true
     var freed = 0L; var done = 0; var skipped = 0
-    val storageLabels = listOf("Storage & cache", "Storage usage", "Storage")
-    for ((i, app) in queue.withIndex()) {
-        if (autoTouchStop) break
-        onProgress(i, queue.size, app.label, freed)
-        val before = cacheOf(c, app.pkg)
-        var ok = false
-        runCatching {
-            shell.openAppInfo(app.pkg)
-            // Poll the real screen until Storage appears (max ~5 s).
-            var storage: Pair<Int, Int>? = null
-            repeat(10) {
-                if (storage == null && !autoTouchStop) {
-                    Thread.sleep(500)
-                    storage = findLabelCentre(shell.dumpUi(), storageLabels)
-                }
-            }
-            val s = storage ?: return@runCatching
-            shell.tap(s.first, s.second)
-            var clear: Pair<Int, Int>? = null
-            repeat(10) {
-                if (clear == null && !autoTouchStop) {
-                    Thread.sleep(500)
-                    clear = findLabelCentre(shell.dumpUi(), listOf("Clear cache"))
-                }
-            }
-            val cl = clear ?: return@runCatching
-            shell.tap(cl.first, cl.second)
-            Thread.sleep(700)
-            ok = true
-        }
-        runCatching { shell.pressBack() }
-        Thread.sleep(400)
-        if (ok) {
-            done++
-            val after = cacheOf(c, app.pkg)
-            if (before >= 0 && after >= 0) freed += (before - after).coerceAtLeast(0)
-        } else skipped++
-        onProgress(i + 1, queue.size, app.label, freed)
+    val storageLabels = listOf(
+        "Storage & cache", "Storage usage", "Storage space", "Storage")
+    fun progress(d: Int, label: String) {
+        onProgress(d, queue.size, label, freed)
+        AutoTouchControl.show(c, d, queue.size, label, freed)
     }
-    return AutoTouchResult(freed, done, queue.size, skipped)
+    fun waitWhilePaused(): Boolean { // false = stopped
+        while (AutoTouchControl.paused && !AutoTouchControl.stop) Thread.sleep(300)
+        return !AutoTouchControl.stop
+    }
+    // Poll Settings screen for a label; scroll down a few times if needed.
+    fun findOnSettings(labels: List<String>, scrolls: Int): Triple<Int, Int, Boolean>? {
+        var scrolled = 0
+        repeat(16) { attempt ->
+            if (AutoTouchControl.stop || AutoTouchControl.skip) return null
+            if (!waitWhilePaused()) return null
+            Thread.sleep(450)
+            val dump = shell.dumpUi()
+            if (isSettingsDump(dump)) {
+                findLabel(dump, labels)?.let { return it }
+                if (attempt >= 3 && scrolled < scrolls) {
+                    val (w, h) = screenSize(dump)
+                    shell.swipe(w / 2, (h * 0.75).toInt(), w / 2, (h * 0.35).toInt())
+                    scrolled++
+                    Thread.sleep(500)
+                }
+            }
+        }
+        return null
+    }
+    try {
+        for ((i, app) in queue.withIndex()) {
+            if (AutoTouchControl.stop) break
+            if (!waitWhilePaused()) break
+            AutoTouchControl.skip = false
+            // Save remaining queue so a stopped run can be resumed.
+            Prefs.setResumeQueue(c, queue.drop(i).map { it.pkg })
+            progress(i, app.label)
+            val before = cacheOf(c, app.pkg)
+            var tapped = false
+            runCatching {
+                shell.openAppInfo(app.pkg)
+                val storage = findOnSettings(storageLabels, scrolls = 3)
+                    ?: return@runCatching
+                if (AutoTouchControl.stop || AutoTouchControl.skip) return@runCatching
+                shell.tap(storage.first, storage.second)
+                val clear = findOnSettings(listOf("Clear cache"), scrolls = 2)
+                    ?: return@runCatching
+                if (!clear.third) { tapped = true; return@runCatching } // already 0/disabled
+                if (AutoTouchControl.stop || AutoTouchControl.skip) return@runCatching
+                shell.tap(clear.first, clear.second)
+                tapped = true
+                // Some OEMs ask to confirm. Only confirm a cache dialog:
+                // never when the dialog mentions storage/data deletion.
+                repeat(4) {
+                    Thread.sleep(450)
+                    val dump = shell.dumpUi()
+                    val lower = dump.lowercase()
+                    if (lower.contains("clear storage") || lower.contains("clear data") ||
+                        lower.contains("all data")) return@repeat
+                    if (lower.contains("cache")) {
+                        val ok = findLabel(dump, listOf("OK", "Clear", "Confirm"))
+                        if (ok != null && findLabel(dump, listOf("Cancel")) != null) {
+                            shell.tap(ok.first, ok.second)
+                            return@runCatching
+                        }
+                    }
+                }
+            }
+            runCatching { shell.pressBack() }
+            Thread.sleep(450)
+            val after = cacheOf(c, app.pkg)
+            val gained = if (before >= 0 && after >= 0) (before - after).coerceAtLeast(0) else 0L
+            if (tapped && (gained > 0 || before <= 0 || after in 0..before)) {
+                done++; freed += gained
+            } else skipped++
+            progress(i + 1, app.label)
+        }
+    } finally {
+        AutoTouchControl.running = false
+        AutoTouchControl.cancel(c)
+        if (!AutoTouchControl.stop) Prefs.setResumeQueue(c, emptyList())
+    }
+    return AutoTouchResult(freed, done, queue.size, skipped, AutoTouchControl.stop)
+}
+
+data class DefaultClearOutcome(
+    val result: AutoTouchResult?,
+    val needsSetup: ShizukuState?,   // non-null: Shizuku step needed first
+    val message: String
+)
+
+/**
+ * THE default automatic clear (user's flow): app → Storage → Clear
+ * cache, tapped by the phone itself, app after app. Root or Shizuku
+ * makes the taps; without either, Android forbids it, so the caller
+ * shows the one Shizuku setup step plus guided start. Excluded apps
+ * are never touched. Largest cache first.
+ */
+suspend fun defaultAutoClear(
+    c: Context, queueIn: List<AppCache>?,
+    onProgress: (Int, Int, String, Long) -> Unit
+): DefaultClearOutcome {
+    val excluded = Prefs.excluded(c)
+    val queue = withContext(Dispatchers.IO) {
+        (queueIn ?: if (hasUsageAccess(c)) appCaches(c) else emptyList())
+            .filter { it.cache > 0 && it.pkg !in excluded && it.pkg != c.packageName }
+            .sortedByDescending { it.cache }
+    }
+    if (queue.isEmpty()) return DefaultClearOutcome(null, null,
+        if (!hasUsageAccess(c))
+            "Turn on Usage access first, so Clean Rock can see each app's real cache."
+        else "No app cache to clear. Everything is already clean.")
+    if (suBinaryExists()) {
+        val rooted = withContext(Dispatchers.IO) { isRooted() }
+        if (rooted) {
+            val r = withContext(Dispatchers.IO) { autoTouchClear(c, queue, RootShell(), onProgress) }
+            return DefaultClearOutcome(r, null, "")
+        }
+    }
+    var state = shizukuState(c)
+    if (state == ShizukuState.NEED_PERMISSION && requestShizukuPermission()) {
+        state = ShizukuState.READY
+        Prefs.setShizukuTrim(c, true)
+    }
+    if (state == ShizukuState.READY) {
+        val r = withContext(Dispatchers.IO) {
+            withShizukuShell(c, 1800) { shell -> autoTouchClear(c, queue, shell, onProgress) }
+        }
+        if (r != null) return DefaultClearOutcome(r, null, "")
+        return DefaultClearOutcome(null, ShizukuState.NOT_RUNNING,
+            "Shizuku did not answer. Start Shizuku again, then tap the button.")
+    }
+    return DefaultClearOutcome(null, state, "")
 }
 
 /** Ask Shizuku permission (shows Shizuku's own allow dialog). */
@@ -282,7 +504,7 @@ suspend fun quickAutoClear(c: Context, allowShizukuPrompt: Boolean): QuickClearR
     // 2) All-app cache: root first (only when the user enabled root trim,
     //    so no surprise su prompt), then Shizuku.
     var trimmed = false
-    if (Prefs.rootTrim(c)) {
+    if (suBinaryExists()) {
         val (ok, out) = withContext(Dispatchers.IO) {
             if (isRooted()) rootTrimCaches() else false to "Root not available."
         }
