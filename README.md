@@ -14,12 +14,15 @@ Real phone cleaning app for Android, made by **Sayanth Rock**.
 - Storage overview with real used/free percentages, all storage volumes (SD card too)
 - Percentages everywhere real: storage, RAM, cache share, junk share, category breakdown
 - Top storage apps (all time) and top apps today, with real sizes and percentages
-- **Clear cache automatically, quickly (one tap on Home):** own cache + safe junk
-  instantly, and every app's cache through root or Shizuku (`pm trim-caches` in the
-  shell process) when ready; real storage usage, cache total and measured freed size
-- **Auto-touch clear (Apps):** with root/Shizuku the phone itself opens each app
-  (largest cache first), taps Storage → Clear cache, then the next app — progress
-  count, stop button, only exact "Clear cache" is tapped, never Clear storage/data
+- **Clear cache automatically (default, one tap on Home/Apps):** the phone itself
+  opens each app (largest cache first), goes to Storage, taps Clear cache, then the
+  next app — scrolling when the label is below the fold, verifying the cache really
+  dropped. Needs Shizuku (free, no root; one Start + Allow step, shown in-app) or
+  root. Stop / Pause / Skip app stay in the ongoing notification and in-app;
+  excluded apps are skipped, a stopped run can be resumed, progress + real freed
+  size are shown. Only exact "Clear cache" is tapped, never Clear storage/data
+- **Quick trim:** own cache + safe junk instantly, and every app's cache through
+  root or Shizuku (`pm trim-caches` in the shell process) when ready
 - **Clear all app cache easily inside Clean Rock:**
   - Root/Shizuku: one tap, Android's own `pm trim-caches`
   - No root/Shizuku, guided: Clean Rock opens each app, you tap Storage → Clear cache,
