@@ -71,8 +71,8 @@ class MainActivity : ComponentActivity() {
                 ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 5)
         }
-        AutoClean.schedule(this)
-        CleanWidgetProvider.refreshAll(this)
+        runCatching { AutoClean.schedule(this) }
+        runCatching { CleanWidgetProvider.refreshAll(this) }
         setContent { CleanTheme { CleanScreen() } }
     }
 }
@@ -338,8 +338,8 @@ fun HomeTab(goApps: () -> Unit, goJunk: () -> Unit, goAuto: () -> Unit) {
 
     LaunchedEffect(refresh) {
         if (hasUsageAccess(ctx)) {
-            topApps = withContext(Dispatchers.IO) { appCaches(ctx) }
-            today = withContext(Dispatchers.IO) { todayUsage(ctx) }
+            topApps = withContext(Dispatchers.IO) { runCatching { appCaches(ctx) }.getOrDefault(emptyList()) }
+            today = withContext(Dispatchers.IO) { runCatching { todayUsage(ctx) }.getOrDefault(emptyMap()) }
         }
     }
     GuidedResumeEffect(onMsg = { msg = it }, onDone = { refresh++ })
@@ -1525,8 +1525,8 @@ fun AppsTab() {
     fun load() {
         busy = true
         scope.launch {
-            apps = withContext(Dispatchers.IO) { appCaches(ctx) }
-            today = withContext(Dispatchers.IO) { todayUsage(ctx) }
+            apps = withContext(Dispatchers.IO) { runCatching { appCaches(ctx) }.getOrDefault(emptyList()) }
+            today = withContext(Dispatchers.IO) { runCatching { todayUsage(ctx) }.getOrDefault(emptyMap()) }
             busy = false
         }
     }

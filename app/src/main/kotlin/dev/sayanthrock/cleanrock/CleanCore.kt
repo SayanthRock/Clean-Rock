@@ -166,7 +166,7 @@ fun cacheOf(c: Context, pkg: String): Long = runCatching {
     ssm.queryStatsForUid(StorageManager.UUID_DEFAULT, ai.uid).cacheBytes
 }.getOrDefault(-1L)
 
-fun appCaches(c: Context): List<AppCache> {
+fun appCaches(c: Context): List<AppCache> = runCatching {
     val ssm = c.getSystemService(Context.STORAGE_STATS_SERVICE) as StorageStatsManager
     val pm = c.packageManager
     val out = ArrayList<AppCache>()
@@ -183,8 +183,8 @@ fun appCaches(c: Context): List<AppCache> {
             )
         } catch (_: Exception) { }
     }
-    return out.sortedByDescending { it.cache }
-}
+    out.sortedByDescending { it.cache }
+}.getOrDefault(emptyList())
 
 enum class JunkKind { APK, TEMP, THUMBNAIL, LARGE, DUPLICATE, EMPTY }
 data class Junk(val file: File, val kind: JunkKind) { val size get() = file.length() }
@@ -356,7 +356,7 @@ object AutoClean {
 class AutoCleanReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val pending = goAsync()
-        Thread {
+        Thread { try {
             // Scheduled automatic clear: same quick flow as the one-tap
             // button. Root/Shizuku trim every app's cache when enabled and
             // ready; freed size is measured from real cache before/after.
@@ -378,10 +378,10 @@ class AutoCleanReceiver : BroadcastReceiver() {
             notify(context, freed)
             AutoClean.schedule(context, Prefs.intervalDays(context))
             CleanWidgetProvider.refreshAll(context)
-            pending.finish()
+            } catch (_: Throwable) { } finally { pending.finish() }
         }.start()
     }
-    private fun notify(c: Context, freed: Long) {
+    private fun notify(c: Context, freed: Long) { runCatching {
         val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(NotificationChannel("clean", "Auto clean", NotificationManager.IMPORTANCE_DEFAULT))
         val open = PendingIntent.getActivity(c, 1, Intent(c, MainActivity::class.java),
@@ -391,7 +391,7 @@ class AutoCleanReceiver : BroadcastReceiver() {
             .setContentTitle("Clean Rock auto clean done")
             .setContentText("Freed ${fmt(freed)}")
             .setContentIntent(open).setAutoCancel(true).build())
-    }
+    } }
 }
 
 class BootReceiver : BroadcastReceiver() {

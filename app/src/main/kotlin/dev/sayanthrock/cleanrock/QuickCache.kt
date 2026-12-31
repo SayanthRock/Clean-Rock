@@ -12,6 +12,7 @@ import android.os.Build
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -416,7 +417,7 @@ data class DefaultClearOutcome(
  * shows the one Shizuku setup step plus guided start. Excluded apps
  * are never touched. Largest cache first.
  */
-suspend fun defaultAutoClear(
+private suspend fun defaultAutoClearInner(
     c: Context, queueIn: List<AppCache>?,
     onProgress: (Int, Int, String, Long) -> Unit
 ): DefaultClearOutcome {
@@ -465,7 +466,8 @@ suspend fun requestShizukuPermission(): Boolean {
                     if (cont.isActive) cont.resume(grantResult == PackageManager.PERMISSION_GRANTED)
                 }
             }
-            Shizuku.addRequestPermissionResultListener(listener)
+            runCatching { Shizuku.addRequestPermissionResultListener(listener) }
+                .onFailure { if (cont.isActive) cont.resume(false); return@suspendCancellableCoroutine }
             cont.invokeOnCancellation {
                 runCatching { Shizuku.removeRequestPermissionResultListener(listener) }
             }
@@ -491,7 +493,7 @@ fun totalAppCache(c: Context): Long =
  * One-tap quick automatic clear. Measures real cache before/after.
  * [allowShizukuPrompt] true only from a user tap (permission dialog).
  */
-suspend fun quickAutoClear(c: Context, allowShizukuPrompt: Boolean): QuickClearResult {
+private suspend fun quickAutoClearInner(c: Context, allowShizukuPrompt: Boolean): QuickClearResult {
     val before = withContext(Dispatchers.IO) { totalAppCache(c) }
     var method = "own+junk"
     var detail = ""
@@ -533,4 +535,28 @@ suspend fun quickAutoClear(c: Context, allowShizukuPrompt: Boolean): QuickClearR
     // cache measurement, report own + junk (both really measured).
     val freed = if (cacheFreed >= 0) cacheFreed + junkFreed else ownFreed + junkFreed
     return QuickClearResult(freed, before, after, method, detail)
+}
+
+/** Crash-safe wrappers: a Shizuku/root/usage failure must show a
+ *  message, never close the app (user report 2026-12-31). */
+suspend fun defaultAutoClear(
+    c: Context, queueIn: List<AppCache>?,
+    onProgress: (Int, Int, String, Long) -> Unit
+): DefaultClearOutcome = try {
+    defaultAutoClearInner(c, queueIn, onProgress)
+} catch (e: CancellationException) { throw e
+} catch (t: Throwable) {
+    AutoTouchControl.running = false
+    runCatching { AutoTouchControl.cancel(c) }
+    DefaultClearOutcome(null, null,
+        "Automatic clear could not start (${t.javaClass.simpleName}). " +
+        "Start Shizuku again, then tap the button. Guided clear also works.")
+}
+
+suspend fun quickAutoClear(c: Context, allowShizukuPrompt: Boolean): QuickClearResult = try {
+    quickAutoClearInner(c, allowShizukuPrompt)
+} catch (e: CancellationException) { throw e
+} catch (t: Throwable) {
+    QuickClearResult(0, -1, -1, "own+junk",
+        "Quick trim could not finish (${t.javaClass.simpleName}). Try again.")
 }
