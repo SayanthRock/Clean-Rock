@@ -1,0 +1,9 @@
+*.iml
+.gradle/
+local.properties
+/build/
+/app/build/
+debug.keystore
+manual-out/
+manual-out2/
+__pycache__/
