@@ -3,6 +3,14 @@
 Real phone cleaning app for Android, made by **Sayanth Rock**.
 
 ## What really works
+- **Clean up screen:** Junk files detected ring with the real safe-to-clean total and a Clean button
+- **Safe to Clean:** Cache Junk per app (icon, size, System Cache detail, checkboxes),
+  Installation packages (real APK label/version/size, checkboxes), temp & thumbnails —
+  group expand/collapse, selected/total, sticky Clear button; ticked files are deleted after
+  confirmation and ticked app cache goes through the guided clear (root one-tap in Apps)
+- **Storage screen:** used/total with a segmented bar and real categories — Apps, Images,
+  Videos, Audio, Documents, APKs, Archives, Recently deleted, Other files, Other user data,
+  System and Other (measured or calculated remainder, labelled honestly)
 - Storage overview with real used/free percentages, all storage volumes (SD card too)
 - Percentages everywhere real: storage, RAM, cache share, junk share, category breakdown
 - Top storage apps (all time) and top apps today, with real sizes and percentages

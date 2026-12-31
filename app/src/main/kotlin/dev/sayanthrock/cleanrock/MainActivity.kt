@@ -20,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -35,12 +36,16 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -143,7 +148,7 @@ fun CleanScreen() {
             Crossfade(targetState = tab, label = "tab") { t ->
                 when (t) {
                     0 -> HomeTab(goApps = { tab = 2 }, goJunk = { tab = 1 }, goAuto = { tab = 4 })
-                    1 -> JunkTab()
+                    1 -> JunkTab(goApps = { tab = 2 })
                     2 -> AppsTab()
                     3 -> BoostTab(goApps = { tab = 2 }, goJunk = { tab = 1 })
                     else -> AutoTab()
@@ -471,8 +476,141 @@ fun HomeTab(goApps: () -> Unit, goJunk: () -> Unit, goAuto: () -> Unit) {
     }
 }
 
+
+/** Real app / installation-package icon, drawn from the actual package. */
 @Composable
-fun JunkTab() {
+fun AppIcon(pkg: String? = null, apkFile: java.io.File? = null, label: String = "?") {
+    val ctx = LocalContext.current
+    val bmp = remember(pkg, apkFile?.absolutePath) {
+        runCatching {
+            val pm = ctx.packageManager
+            val drawable = when {
+                pkg != null -> pm.getApplicationIcon(pkg)
+                apkFile != null -> {
+                    val pi = pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+                    val ai = pi?.applicationInfo
+                    if (ai != null) {
+                        ai.sourceDir = apkFile.absolutePath
+                        ai.publicSourceDir = apkFile.absolutePath
+                        ai.loadIcon(pm)
+                    } else null
+                }
+                else -> null
+            } ?: return@runCatching null
+            val b = android.graphics.Bitmap.createBitmap(112, 112, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(b)
+            drawable.setBounds(0, 0, canvas.width, canvas.height)
+            drawable.draw(canvas)
+            b
+        }.getOrNull()
+    }
+    if (bmp != null) {
+        Image(bmp.asImageBitmap(), label, Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)),
+            contentScale = ContentScale.Crop)
+    } else {
+        Surface(Modifier.size(44.dp), shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(label.take(1).uppercase(), fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer)
+            }
+        }
+    }
+}
+
+/** Junk-size ring (own design): arc is the real share of used storage. */
+@Composable
+fun JunkRing(sizeBytes: Long, usedBytes: Long) {
+    val frac = if (usedBytes > 0) (sizeBytes.toFloat() / usedBytes).coerceIn(0f, 1f) else 0f
+    val arc = MaterialTheme.colorScheme.tertiary
+    val track = MaterialTheme.colorScheme.surfaceVariant
+    Box(Modifier.size(148.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val stroke = 16.dp.toPx()
+            drawArc(track, -90f, 360f, false, Offset(stroke / 2, stroke / 2),
+                Size(size.width - stroke, size.height - stroke), style = Stroke(stroke, cap = StrokeCap.Round))
+            if (frac > 0f) drawArc(arc, -90f, 360f * frac, false, Offset(stroke / 2, stroke / 2),
+                Size(size.width - stroke, size.height - stroke), style = Stroke(stroke, cap = StrokeCap.Round))
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val text = fmt(sizeBytes)
+            Text(text.substringBeforeLast(" "), style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold)
+            Text(text.substringAfterLast(" ", ""), style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** Segmented storage bar: each segment is a real measured category. */
+@Composable
+fun SegmentedBar(segments: List<Pair<Long, Color>>, total: Long) {
+    val track = MaterialTheme.colorScheme.surfaceVariant
+    Canvas(Modifier.fillMaxWidth().height(18.dp).clip(RoundedCornerShape(50))) {
+        drawRect(track)
+        if (total > 0) {
+            var x = 0f
+            for ((size, color) in segments) {
+                if (size <= 0) continue
+                val w = (size.toFloat() / total * this.size.width).coerceAtMost(this.size.width - x)
+                if (w <= 0f) break
+                drawRect(color, Offset(x, 0f), Size(w, this.size.height))
+                x += w
+            }
+        }
+    }
+}
+
+/**
+ * Guided cache-clear resume handling, shared by Junk (Safe to Clean) and
+ * Apps: on return from App info, measure the real freed cache and open
+ * the next selected app.
+ */
+@Composable
+fun GuidedResumeEffect(onMsg: (String) -> Unit, onDone: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                GuidedClean.active(ctx) && GuidedClean.waitingReturn(ctx)) {
+                scope.launch {
+                    delay(500)
+                    val items = GuidedClean.items(ctx)
+                    val idx = GuidedClean.index(ctx)
+                    val current = items.getOrNull(idx)
+                    var freedNow = 0L
+                    if (current != null) {
+                        val after = withContext(Dispatchers.IO) { cacheOf(ctx, current.pkg) }
+                        if (after >= 0) freedNow = (current.cacheBefore - after).coerceAtLeast(0)
+                    }
+                    GuidedClean.advance(ctx, freedNow)
+                    val nextIdx = GuidedClean.index(ctx)
+                    val next = items.getOrNull(nextIdx)
+                    if (next == null) {
+                        val totalFreed = GuidedClean.freed(ctx)
+                        GuidedClean.stop(ctx)
+                        Prefs.addCleaned(ctx, totalFreed)
+                        Prefs.setLastClean(ctx, System.currentTimeMillis())
+                        onMsg("All app cache clear finished. Real freed: ${fmt(totalFreed)}.")
+                        onDone()
+                        CleanWidgetProvider.refreshAll(ctx)
+                    } else {
+                        onMsg("Cleaning ${next.label} (${nextIdx + 1}/${items.size})…")
+                        GuidedClean.markOpened(ctx)
+                        openAppInfo(ctx, next.pkg)
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+}
+
+@Composable
+fun JunkTab(goApps: () -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var result by remember { mutableStateOf<ScanResult?>(null) }
@@ -487,6 +625,16 @@ fun JunkTab() {
     var query by remember { mutableStateOf("") }
     val selected = remember { mutableStateMapOf<String, Boolean>() }
     var confirm by remember { mutableStateOf(false) }
+    // Clean up / Safe to Clean / Storage views (screenshot behaviour, own design)
+    var view by remember { mutableStateOf("cleanup") } // cleanup | safe | storage | tools
+    var apps by remember { mutableStateOf<List<AppCache>?>(null) }
+    var systemUsed by remember { mutableLongStateOf(-2L) }
+    val safeSelected = remember { mutableStateMapOf<String, Boolean>() }
+    var confirmSafe by remember { mutableStateOf(false) }
+    var expandCache by remember { mutableStateOf(true) }
+    var expandApk by remember { mutableStateOf(true) }
+    var expandOther by remember { mutableStateOf(false) }
+    val expandedApps = remember { mutableStateMapOf<String, Boolean>() }
     val allFiles = Environment.isExternalStorageManager()
     val imageListAll = images ?: emptyList()
     val yearAgo = System.currentTimeMillis() - 365L * 24 * 3600 * 1000
@@ -509,6 +657,91 @@ fun JunkTab() {
     val selItems = list.filter { selected[it.file.absolutePath] == true }
     val listTotal = list.sumOf { it.size }
 
+    // ---- Safe to Clean derived data (real cache + real files only) ----
+    val storageJ = remember { runCatching { storageInfo() }.getOrDefault(StorageInfo(0, 0)) }
+    val cacheAppsSafe = (apps ?: emptyList()).filter { it.cache > 0 }.sortedByDescending { it.cache }
+    val apkFiles = (result?.junk ?: emptyList()).filter { it.kind == JunkKind.APK }
+    val otherSafe = (result?.junk ?: emptyList())
+        .filter { it.kind == JunkKind.TEMP || it.kind == JunkKind.THUMBNAIL || it.kind == JunkKind.EMPTY }
+    val cacheJunkTotal = cacheAppsSafe.sumOf { it.cache }
+    val apkTotal = apkFiles.sumOf { it.size }
+    val otherSafeTotal = otherSafe.sumOf { it.size }
+    val safeTotal = cacheJunkTotal + apkTotal + otherSafeTotal
+    val selCacheApps = cacheAppsSafe.filter { safeSelected["app:" + it.pkg] == true }
+    val selSafeFiles = (apkFiles + otherSafe).filter { safeSelected["file:" + it.file.absolutePath] == true }
+    val selSafeTotal = selCacheApps.sumOf { it.cache } + selSafeFiles.sumOf { it.size }
+    val scannedYet = result != null || apps != null
+
+    fun selectAllSafe(cacheList: List<AppCache>?, res: ScanResult?) {
+        safeSelected.clear()
+        (cacheList ?: emptyList()).filter { it.cache > 0 }
+            .forEach { safeSelected["app:" + it.pkg] = true }
+        (res?.junk ?: emptyList())
+            .filter { it.kind == JunkKind.APK || it.kind == JunkKind.TEMP ||
+                it.kind == JunkKind.THUMBNAIL || it.kind == JunkKind.EMPTY }
+            .forEach { safeSelected["file:" + it.file.absolutePath] = true }
+    }
+
+    fun startScan() {
+        if (busy) return
+        busy = true; scannedSoFar = 0
+        scope.launch {
+            if (hasUsageAccess(ctx)) apps = withContext(Dispatchers.IO) { appCaches(ctx) }
+            systemUsed = withContext(Dispatchers.IO) { systemPartitionUsed() }
+            if (allFiles) result = withContext(Dispatchers.IO) { scanJunk { n -> scannedSoFar = n } }
+            selectAllSafe(apps, result)
+            busy = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if ((allFiles || hasUsageAccess(ctx)) && result == null && apps == null) startScan()
+    }
+    GuidedResumeEffect(onMsg = { msg = it }, onDone = { startScan() })
+
+    if (confirmSafe) AlertDialog(
+        onDismissRequest = { confirmSafe = false },
+        title = { Text("Clear ${fmt(selSafeTotal)}?") },
+        text = {
+            Text(
+                buildString {
+                    if (selSafeFiles.isNotEmpty())
+                        append("${selSafeFiles.size} selected files (${fmt(selSafeFiles.sumOf { it.size })}) will be deleted. Deleted files cannot come back.\n\n")
+                    if (selCacheApps.isNotEmpty())
+                        append("${selCacheApps.size} apps' cache (${fmt(selCacheApps.sumOf { it.cache })}): Android does not let Clean Rock clear other apps' cache directly, so Clean Rock opens each selected app one by one — you tap Storage, then Clear cache (never Clear storage), come back, and the next app opens by itself. The real freed size is measured.\n\n")
+                    append("Only ticked items are touched.")
+                }
+            )
+        },
+        confirmButton = { TextButton(onClick = {
+            confirmSafe = false; busy = true
+            val filesToDelete = selSafeFiles
+            val queue = selCacheApps.map { GuidedClean.Item(it.pkg, it.label, it.cache) }
+            scope.launch {
+                var freed = 0L; var failed = 0
+                withContext(Dispatchers.IO) {
+                    filesToDelete.forEach { val l = it.size; if (it.file.delete()) freed += l else failed++ }
+                }
+                if (freed > 0) {
+                    Prefs.addCleaned(ctx, freed); Prefs.setLastClean(ctx, System.currentTimeMillis())
+                }
+                busy = false
+                msg = when {
+                    queue.isNotEmpty() && freed > 0 -> "Deleted files freed ${fmt(freed)}. Now cleaning ${queue[0].label} (1/${queue.size})…"
+                    queue.isNotEmpty() -> "Cleaning ${queue[0].label} (1/${queue.size})…"
+                    else -> "Freed ${fmt(freed)}" + if (failed > 0) " ($failed could not be deleted)" else ""
+                }
+                CleanWidgetProvider.refreshAll(ctx)
+                if (queue.isNotEmpty()) {
+                    GuidedClean.start(ctx, queue)
+                    GuidedClean.markOpened(ctx)
+                    openAppInfo(ctx, queue[0].pkg)
+                } else startScan()
+            }
+        }) { Text("Clear") } },
+        dismissButton = { TextButton(onClick = { confirmSafe = false }) { Text("Cancel") } }
+    )
+
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text("Delete ${selItems.size} items?") },
@@ -529,7 +762,8 @@ fun JunkTab() {
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } }
     )
 
-    LazyColumn(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize().padding(bottom = if (view == "safe") 88.dp else 0.dp)) {
         item {
             if (!allFiles) InfoCard("All-files access needed",
                 "To find junk, large files and duplicates in shared storage, Android needs your permission. Clean Rock only deletes files you select and confirm.",
@@ -556,6 +790,408 @@ fun JunkTab() {
             }
             if (msg.isNotEmpty()) Text(msg, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.primary)
         }
+        item {
+            LazyRow(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                items(listOf("cleanup" to "Clean up", "safe" to "Safe to Clean",
+                    "storage" to "Storage", "tools" to "More tools")) { (v, label) ->
+                    FilterChip(view == v, { view = v }, { Text(label) })
+                    Spacer(Modifier.width(8.dp))
+                }
+            }
+        }
+        if (view == "cleanup") {
+            item {
+                if (!hasUsageAccess(ctx)) InfoCard("Usage access needed for cache junk",
+                    "Per-app cache sizes (Cache Junk) need Usage access. Turn it on for Clean Rock, then come back and scan.",
+                    "Open Usage access") { ctx.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(32.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                    Column(Modifier.padding(20.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Junk files\ndetected", style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    when {
+                                        busy -> "Scanning real cache and files… $scannedSoFar files so far"
+                                        scannedYet -> "${fmt(safeTotal)} safe to clean\nCache junk ${fmt(cacheJunkTotal)} • Installation packages ${fmt(apkTotal)}" +
+                                            if (otherSafeTotal > 0) " • Other safe junk ${fmt(otherSafeTotal)}" else ""
+                                        else -> "Scan to detect real cache junk and installation packages."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                TextButton(onClick = { view = "safe" }) {
+                                    Text("View details")
+                                    Icon(Icons.Default.KeyboardArrowRight, null)
+                                }
+                            }
+                            JunkRing(safeTotal, storageJ.used)
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        Button(enabled = !busy && (selSafeTotal > 0 || !scannedYet),
+                            modifier = Modifier.fillMaxWidth().height(56.dp),
+                            onClick = { if (!scannedYet) startScan() else confirmSafe = true }) {
+                            Text(when {
+                                busy -> "Scanning…"
+                                !scannedYet -> "Scan for junk"
+                                else -> "Clean ${fmt(selSafeTotal)}"
+                            }, style = MaterialTheme.typography.titleMedium)
+                        }
+                        if (scannedYet && selSafeTotal < safeTotal) Text(
+                            "${fmt(selSafeTotal)} of ${fmt(safeTotal)} selected in Safe to Clean",
+                            Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            item {
+                Card(onClick = { view = "storage" },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(28.dp)) {
+                    Column(Modifier.padding(20.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Storage space", Modifier.weight(1f),
+                                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text("${fmt(storageJ.used)} of ${fmt(storageJ.total)} used",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        SegmentedBar(listOf(
+                            (apps?.sumOf { it.total } ?: 0L) to MaterialTheme.colorScheme.primary,
+                            (result?.scannedBytes ?: 0L) to MaterialTheme.colorScheme.tertiary
+                        ), storageJ.total)
+                        Spacer(Modifier.height(8.dp))
+                        Text("${fmt(storageJ.free)} free (${pct(storageJ.free, storageJ.total)}%) • Tap for Apps, Images, Videos and more",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+        if (view == "safe") {
+            item {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    Text("Safe to Clean", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("${fmt(selSafeTotal)} selected / Total ${fmt(safeTotal)}",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (busy) Text("Scanning… $scannedSoFar files so far")
+                    if (!scannedYet && !busy) {
+                        Spacer(Modifier.height(8.dp))
+                        Button(enabled = allFiles || hasUsageAccess(ctx), onClick = { startScan() }) { Text("Scan") }
+                    }
+                    Row(Modifier.padding(top = 8.dp)) {
+                        OutlinedButton(onClick = { selectAllSafe(apps, result) }) { Text("Select all") }
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(onClick = { safeSelected.clear() }) { Text("Clear selection") }
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(onClick = { startScan() }, enabled = !busy) { Text("Rescan") }
+                    }
+                }
+            }
+            item {
+                val apkInfos = remember(result) {
+                    apkFiles.associate { it.file.absolutePath to apkInfo(ctx, it.file) }
+                }
+                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(28.dp)) {
+                    Column(Modifier.padding(vertical = 8.dp)) {
+                        // ---- Cache Junk group ----
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Surface(Modifier.size(44.dp), shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Cache Junk", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text("${fmt(cacheJunkTotal)} • ${cacheAppsSafe.size} apps",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = { expandCache = !expandCache }) {
+                                Icon(if (expandCache) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                    if (expandCache) "Collapse cache junk" else "Expand cache junk")
+                            }
+                            Checkbox(
+                                checked = cacheAppsSafe.isNotEmpty() && selCacheApps.size == cacheAppsSafe.size,
+                                onCheckedChange = { on -> cacheAppsSafe.forEach { safeSelected["app:" + it.pkg] = on } })
+                        }
+                        if (expandCache) {
+                            if (apps == null) Text(
+                                if (hasUsageAccess(ctx)) "Scanning app cache…"
+                                else "Usage access is off, so per-app cache cannot be shown.",
+                                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                style = MaterialTheme.typography.bodySmall)
+                            cacheAppsSafe.take(30).forEach { a ->
+                                val key = "app:" + a.pkg
+                                Column {
+                                    Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        AppIcon(pkg = a.pkg, label = a.label)
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(a.label, maxLines = 1, fontWeight = FontWeight.SemiBold)
+                                            Text(fmt(a.cache), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        IconButton(onClick = { expandedApps[a.pkg] = expandedApps[a.pkg] != true }) {
+                                            Icon(if (expandedApps[a.pkg] == true) Icons.Default.KeyboardArrowUp
+                                                else Icons.Default.KeyboardArrowDown, "Details for ${a.label}")
+                                        }
+                                        Checkbox(safeSelected[key] == true, { safeSelected[key] = it })
+                                    }
+                                    if (expandedApps[a.pkg] == true) Row(
+                                        Modifier.fillMaxWidth().padding(start = 84.dp, end = 16.dp, bottom = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("System Cache", fontWeight = FontWeight.Medium)
+                                            Text("${fmt(a.cache)}  Cleanup recommended",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Checkbox(safeSelected[key] == true, { safeSelected[key] = it })
+                                    }
+                                }
+                            }
+                            if (cacheAppsSafe.size > 30) Text(
+                                "…and ${cacheAppsSafe.size - 30} more apps with cache (included in the total and selection)",
+                                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                        // ---- Installation packages group ----
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Surface(Modifier.size(44.dp), shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.tertiaryContainer) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.List, null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Installation packages", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text("${fmt(apkTotal)} • ${apkFiles.size} packages",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = { expandApk = !expandApk }) {
+                                Icon(if (expandApk) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                    if (expandApk) "Collapse installation packages" else "Expand installation packages")
+                            }
+                            Checkbox(
+                                checked = apkFiles.isNotEmpty() &&
+                                    apkFiles.all { safeSelected["file:" + it.file.absolutePath] == true },
+                                onCheckedChange = { on -> apkFiles.forEach { safeSelected["file:" + it.file.absolutePath] = on } })
+                        }
+                        if (expandApk) {
+                            if (result == null) Text(
+                                if (allFiles) "Scanning installation packages…"
+                                else "All-files access is off, so installation packages cannot be shown.",
+                                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                style = MaterialTheme.typography.bodySmall)
+                            apkFiles.forEach { j ->
+                                val info = apkInfos[j.file.absolutePath]
+                                Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    AppIcon(apkFile = j.file, label = info?.label ?: j.file.name)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(info?.label ?: j.file.name, maxLines = 1, fontWeight = FontWeight.SemiBold)
+                                        Text(fmt(j.size) + (info?.version?.takeIf { it.isNotEmpty() }?.let { " • v$it" } ?: "") +
+                                            " • ${j.file.name}", maxLines = 1,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Checkbox(safeSelected["file:" + j.file.absolutePath] == true,
+                                        { safeSelected["file:" + j.file.absolutePath] = it })
+                                }
+                            }
+                        }
+                        if (otherSafe.isNotEmpty()) {
+                            HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Surface(Modifier.size(44.dp), shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Default.Refresh, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("Temp & thumbnails", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                    Text("${fmt(otherSafeTotal)} • ${otherSafe.size} items",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                IconButton(onClick = { expandOther = !expandOther }) {
+                                    Icon(if (expandOther) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                        if (expandOther) "Collapse temp files" else "Expand temp files")
+                                }
+                                Checkbox(
+                                    checked = otherSafe.all { safeSelected["file:" + it.file.absolutePath] == true },
+                                    onCheckedChange = { on -> otherSafe.forEach { safeSelected["file:" + it.file.absolutePath] = on } })
+                            }
+                            if (expandOther) otherSafe.take(30).forEach { j ->
+                                Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(j.file.name, maxLines = 1)
+                                        Text("${j.kind.name} • ${fmt(j.size)}", style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Checkbox(safeSelected["file:" + j.file.absolutePath] == true,
+                                        { safeSelected["file:" + j.file.absolutePath] = it })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    Text("Ticked files are deleted after you confirm. Ticked app cache is cleared " +
+                        "app by app with the guided clear (Android blocks direct clearing), " +
+                        "or all at once on a rooted phone from the Apps tab.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(24.dp))
+                }
+            }
+        }
+        if (view == "storage") {
+            item {
+                val catMap = result?.categories?.associate { it.name to it.size } ?: emptyMap()
+                fun cat(name: String): Long? = if (result == null) null else (catMap[name] ?: 0L)
+                val appsTotal: Long? = apps?.sumOf { it.total }
+                val otherUser: Long? = if (result != null && apps != null)
+                    (storageJ.used - (appsTotal ?: 0L) - (result?.scannedBytes ?: 0L)).coerceAtLeast(0) else null
+                val palette = listOf(
+                    Color(0xFF3B5BFF), Color(0xFF00A6C8), Color(0xFF7C4DFF), Color(0xFFB388FF),
+                    Color(0xFF00A651), Color(0xFFFFB300), Color(0xFFFF7A1A), Color(0xFFFF5252),
+                    Color(0xFF5C6BC0), Color(0xFF90A4AE))
+                // name, real size (null = Android does not provide it), tap action
+                val userRows: List<Triple<String, Long?, String?>> = listOf(
+                    Triple("Apps", appsTotal, "apps"),
+                    Triple("Images", cat("Images"), "images"),
+                    Triple("Videos", cat("Videos"), "tools"),
+                    Triple("Audio", cat("Audio"), "tools"),
+                    Triple("Documents", cat("Documents"), "tools"),
+                    Triple("APKs", cat("APKs"), "safe"),
+                    Triple("Archives", cat("Archives"), "tools"),
+                    Triple("Recently deleted", cat("Recently deleted"), "tools"),
+                    Triple("Other files", cat("Other"), "tools"),
+                    Triple("Other user data", otherUser, null)
+                )
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    Text("Storage", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(fmt(storageJ.used), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(8.dp))
+                        Text("| ${fmt(storageJ.total)}", style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 6.dp))
+                    }
+                    Text("${pct(storageJ.used, storageJ.total)}% used • ${fmt(storageJ.free)} free",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(12.dp))
+                    SegmentedBar(userRows.mapIndexed { i, row -> (row.second ?: 0L) to palette[i % palette.size] },
+                        storageJ.used)
+                    if (busy) Text("Scanning… $scannedSoFar files so far", Modifier.padding(top = 8.dp))
+                    if (!scannedYet && !busy) {
+                        Spacer(Modifier.height(8.dp))
+                        Button(enabled = allFiles || hasUsageAccess(ctx), onClick = { startScan() }) { Text("Scan storage") }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text("User data", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp)) {
+                        Column(Modifier.padding(vertical = 6.dp)) {
+                            userRows.forEachIndexed { i, (name, size, action) ->
+                                Row(Modifier.fillMaxWidth()
+                                    .then(if (action != null) Modifier.clickable {
+                                        when (action) {
+                                            "apps" -> goApps()
+                                            "images" -> { mode = "images"; view = "tools" }
+                                            "safe" -> view = "safe"
+                                            else -> { mode = "junk"; view = "tools" }
+                                        }
+                                    } else Modifier)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(12.dp).clip(RoundedCornerShape(50))
+                                        .background(palette[i % palette.size]))
+                                    Spacer(Modifier.width(14.dp))
+                                    Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                                    Text(if (size == null) "Not provided" else fmt(size),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (size != null && storageJ.used > 0) Text(
+                                        "  ${pct(size, storageJ.used)}%",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (action != null) Icon(Icons.Default.KeyboardArrowRight, "Open $name",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (i < userRows.lastIndex)
+                                    HorizontalDivider(Modifier.padding(start = 42.dp, end = 16.dp))
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text("System data", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp)) {
+                        Column(Modifier.padding(vertical = 6.dp)) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(12.dp).clip(RoundedCornerShape(50))
+                                    .background(Color(0xFF90A4AE)))
+                                Spacer(Modifier.width(14.dp))
+                                Text("System", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                                Text(when {
+                                    systemUsed == -2L -> "Measuring…"
+                                    systemUsed < 0 -> "Not provided by Android"
+                                    else -> fmt(systemUsed)
+                                }, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            HorizontalDivider(Modifier.padding(start = 42.dp, end = 16.dp))
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(12.dp).clip(RoundedCornerShape(50))
+                                    .background(Color(0xFFB0BEC5)))
+                                Spacer(Modifier.width(14.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("Other", style = MaterialTheme.typography.bodyLarge)
+                                    Text("Remaining used space not in the measured categories above",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Text(if (otherUser == null) "Not provided" else fmt(otherUser),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("Measured for real: Apps from Android storage stats, file categories from the " +
+                        "shared-storage scan, System from the system partitions. Other user data / Other is " +
+                        "the calculated remainder, so categories can overlap a little with app data. " +
+                        "Nothing here is a made-up number.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(16.dp))
+                    Button(modifier = Modifier.fillMaxWidth().height(56.dp),
+                        onClick = { view = "safe" }) {
+                        Text("Clean up", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Spacer(Modifier.height(24.dp))
+                }
+            }
+        }
+        if (view == "tools") {
         result?.let { res ->
             item {
                 // Storage clean options with real counts and percentages.
@@ -680,6 +1316,16 @@ fun JunkTab() {
             }
         }
         item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+    if (view == "safe") {
+        Button(enabled = !busy && selSafeTotal > 0,
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).height(56.dp),
+            onClick = { confirmSafe = true }) {
+            Text("Clear ${fmt(selSafeTotal)}", style = MaterialTheme.typography.titleMedium)
+        }
+    }
     }
 }
 
@@ -708,46 +1354,7 @@ fun AppsTab() {
     }
     LaunchedEffect(Unit) { if (access && apps == null) load() }
 
-    // Guided queue: when the user comes back from App info,
-    // measure the real freed cache and open the next app.
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME &&
-                GuidedClean.active(ctx) && GuidedClean.waitingReturn(ctx)) {
-                scope.launch {
-                    delay(500)
-                    val items = GuidedClean.items(ctx)
-                    val idx = GuidedClean.index(ctx)
-                    val current = items.getOrNull(idx)
-                    var freedNow = 0L
-                    if (current != null) {
-                        val after = withContext(Dispatchers.IO) { cacheOf(ctx, current.pkg) }
-                        if (after >= 0) freedNow = (current.cacheBefore - after).coerceAtLeast(0)
-                    }
-                    GuidedClean.advance(ctx, freedNow)
-                    val nextIdx = GuidedClean.index(ctx)
-                    val next = items.getOrNull(nextIdx)
-                    if (next == null) {
-                        val totalFreed = GuidedClean.freed(ctx)
-                        GuidedClean.stop(ctx)
-                        Prefs.addCleaned(ctx, totalFreed)
-                        Prefs.setLastClean(ctx, System.currentTimeMillis())
-                        msg = "All app cache clear finished. Real freed: ${fmt(totalFreed)}."
-                        guidedTick++; load()
-                        CleanWidgetProvider.refreshAll(ctx)
-                    } else {
-                        msg = "Cleaning ${next.label} (${nextIdx + 1}/${items.size})…"
-                        guidedTick++
-                        GuidedClean.markOpened(ctx)
-                        openAppInfo(ctx, next.pkg)
-                    }
-                }
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    GuidedResumeEffect(onMsg = { msg = it; guidedTick++ }, onDone = { guidedTick++; load() })
 
     val allApps = apps ?: emptyList()
     val totalCache = allApps.sumOf { it.cache }

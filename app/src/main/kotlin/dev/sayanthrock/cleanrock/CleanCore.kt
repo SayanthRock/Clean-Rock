@@ -192,7 +192,7 @@ private fun categoryOf(name: String): String = when {
         name.endsWith(".pptx") || name.endsWith(".txt") -> "Documents"
     name.endsWith(".zip") || name.endsWith(".rar") || name.endsWith(".7z") ||
         name.endsWith(".tar") || name.endsWith(".gz") -> "Archives"
-    name.endsWith(".apk") -> "APK files"
+    name.endsWith(".apk") -> "APKs"
     else -> "Other"
 }
 
@@ -216,7 +216,7 @@ fun scanJunk(onProgress: ((Int) -> Unit)? = null): ScanResult {
         scannedBytes += len
         val name = f.name.lowercase()
         val path = f.absolutePath.lowercase()
-        val cat = categoryOf(name)
+        val cat = if (name.startsWith(".trashed")) "Recently deleted" else categoryOf(name)
         catSize[cat] = (catSize[cat] ?: 0L) + len
         catCount[cat] = (catCount[cat] ?: 0) + 1
         val kind = when {
@@ -442,6 +442,38 @@ fun scanImages(onProgress: ((Int) -> Unit)? = null): List<ImageItem> {
             }
     }
     return out.sortedByDescending { it.size }
+}
+
+
+data class ApkInfo(val label: String, val pkg: String, val version: String)
+
+/** Real label/package/version inside an installation package file, when Android can parse it. */
+fun apkInfo(c: Context, f: File): ApkInfo? = runCatching {
+    val pi = c.packageManager.getPackageArchiveInfo(f.absolutePath, 0) ?: return null
+    val ai = pi.applicationInfo ?: return null
+    ai.sourceDir = f.absolutePath
+    ai.publicSourceDir = f.absolutePath
+    ApkInfo(c.packageManager.getApplicationLabel(ai).toString(), pi.packageName, pi.versionName ?: "")
+}.getOrNull()
+
+/**
+ * Used bytes of the read-only system partitions (/system, /vendor, ...),
+ * measured with StatFs and de-duplicated (several paths often share one
+ * partition). Returns -1 when Android will not report them, so the UI can
+ * say "not provided" instead of inventing a system size.
+ */
+fun systemPartitionUsed(): Long {
+    val seen = HashSet<Pair<Long, Long>>()
+    var used = 0L
+    for (path in listOf("/system", "/vendor", "/product", "/system_ext", "/odm")) {
+        runCatching {
+            val st = StatFs(path)
+            if (st.totalBytes > 0 && seen.add(st.totalBytes to st.availableBytes)) {
+                used += (st.totalBytes - st.availableBytes).coerceAtLeast(0)
+            }
+        }
+    }
+    return if (used > 0) used else -1L
 }
 
 /** Real RAM free: asks Android to kill background processes of non-system apps
