@@ -12,8 +12,8 @@ android {
         applicationId = "dev.sayanthrock.cleanrock"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.1.0"
     }
 
     // Local test keystore (not in git). Without it, CI falls back to the
