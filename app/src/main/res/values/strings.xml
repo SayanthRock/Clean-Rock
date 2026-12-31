@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Clean Rock</string>
-    <string name="accessibility_desc">Clean Rock cache helper. Only while you run Clear all app cache, it taps Storage and then Clear cache on each app\'s App info screen. It never taps Clear storage or Clear data, and it does nothing at any other time.</string>
 </resources>

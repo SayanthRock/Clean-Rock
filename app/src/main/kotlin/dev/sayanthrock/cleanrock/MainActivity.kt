@@ -12,7 +12,12 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -77,7 +82,16 @@ fun CleanTheme(content: @Composable () -> Unit) {
             if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
         } else if (dark) darkColorScheme() else lightColorScheme()
     }.getOrElse { if (dark) darkColorScheme() else lightColorScheme() }
-    MaterialTheme(colorScheme = scheme) {
+    MaterialTheme(
+        colorScheme = scheme,
+        shapes = Shapes(
+            extraSmall = RoundedCornerShape(8.dp),
+            small = RoundedCornerShape(12.dp),
+            medium = RoundedCornerShape(20.dp),
+            large = RoundedCornerShape(28.dp),
+            extraLarge = RoundedCornerShape(36.dp)
+        )
+    ) {
         CompositionLocalProvider(LocalThemeState provides (theme to { v: String -> theme = v; Prefs.setTheme(ctx, v) })) {
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { content() }
         }
@@ -90,26 +104,50 @@ val LocalThemeState = compositionLocalOf<Pair<String, (String) -> Unit>> { "syst
 @Composable
 fun CleanScreen() {
     var tab by remember { mutableIntStateOf(0) }
+    val tabs = listOf("Home" to Icons.Default.Home, "Junk" to Icons.Default.Delete,
+        "Apps" to Icons.Default.List, "Boost" to Icons.Default.Refresh,
+        "Auto" to Icons.Default.DateRange)
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Clean Rock", fontWeight = FontWeight.Bold) }) },
+        topBar = {
+            LargeTopAppBar(
+                title = {
+                    Column {
+                        Text("Clean Rock", fontWeight = FontWeight.Bold)
+                        Text(tabs[tab].first + " • real cleaning, no fake numbers",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                },
+                colors = TopAppBarDefaults.largeTopAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background)
+            )
+        },
         bottomBar = {
-            NavigationBar {
-                listOf("Home" to Icons.Default.Home, "Junk" to Icons.Default.Delete,
-                    "Apps" to Icons.Default.List, "Boost" to Icons.Default.Refresh,
-                    "Auto" to Icons.Default.DateRange).forEachIndexed { i, (label, icon) ->
-                    NavigationBarItem(selected = tab == i, onClick = { tab = i },
-                        icon = { Icon(icon, label) }, label = { Text(label) })
+            // Floating pill navigation (newest Material 3 style).
+            Surface(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                tonalElevation = 6.dp, shadowElevation = 8.dp
+            ) {
+                NavigationBar(containerColor = androidx.compose.ui.graphics.Color.Transparent) {
+                    tabs.forEachIndexed { i, (label, icon) ->
+                        NavigationBarItem(selected = tab == i, onClick = { tab = i },
+                            icon = { Icon(icon, label) }, label = { Text(label) })
+                    }
                 }
             }
         }
     ) { pad ->
         Box(Modifier.padding(pad)) {
-            when (tab) {
-                0 -> HomeTab(goApps = { tab = 2 }, goJunk = { tab = 1 })
-                1 -> JunkTab()
-                2 -> AppsTab()
-                3 -> BoostTab(goApps = { tab = 2 }, goJunk = { tab = 1 })
-                else -> AutoTab()
+            Crossfade(targetState = tab, label = "tab") { t ->
+                when (t) {
+                    0 -> HomeTab(goApps = { tab = 2 }, goJunk = { tab = 1 }, goAuto = { tab = 4 })
+                    1 -> JunkTab()
+                    2 -> AppsTab()
+                    3 -> BoostTab(goApps = { tab = 2 }, goJunk = { tab = 1 })
+                    else -> AutoTab()
+                }
             }
         }
     }
@@ -118,7 +156,11 @@ fun CleanScreen() {
 @Composable
 fun Ring(pctValue: Int, label: String, sub: String) {
     val animated by animateIntAsState(pctValue.coerceIn(0, 100), label = "ring")
-    val primary = MaterialTheme.colorScheme.primary
+    val primary = when {
+        pctValue >= 90 -> MaterialTheme.colorScheme.error
+        pctValue >= 75 -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.primary
+    }
     val track = MaterialTheme.colorScheme.surfaceVariant
     Box(Modifier.size(180.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
@@ -129,7 +171,7 @@ fun Ring(pctValue: Int, label: String, sub: String) {
                 Size(size.width - stroke, size.height - stroke), style = Stroke(stroke, cap = StrokeCap.Round))
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("$animated%", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+            Text("$animated%", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
             Text(label, style = MaterialTheme.typography.titleMedium)
             Text(sub, style = MaterialTheme.typography.bodySmall)
         }
@@ -143,7 +185,8 @@ fun PctBar(part: Long, total: Long) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         LinearProgressIndicator(
             progress = { p / 100f },
-            modifier = Modifier.weight(1f).height(8.dp))
+            modifier = Modifier.weight(1f).height(10.dp).clip(RoundedCornerShape(50)),
+            trackColor = MaterialTheme.colorScheme.surfaceVariant)
         Spacer(Modifier.width(8.dp))
         Text("$p%", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
     }
@@ -151,7 +194,10 @@ fun PctBar(part: Long, total: Long) {
 
 @Composable
 fun InfoCard(title: String, body: String, button: String? = null, onClick: (() -> Unit)? = null) {
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+    Card(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
         Column(Modifier.padding(16.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(4.dp)); Text(body, style = MaterialTheme.typography.bodyMedium)
@@ -169,7 +215,7 @@ fun openAppInfo(ctx: Context, pkg: String) {
 }
 
 @Composable
-fun HomeTab(goApps: () -> Unit, goJunk: () -> Unit) {
+fun HomeTab(goApps: () -> Unit, goJunk: () -> Unit, goAuto: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var refresh by remember { mutableIntStateOf(0) }
@@ -198,16 +244,106 @@ fun HomeTab(goApps: () -> Unit, goJunk: () -> Unit) {
 
     LazyColumn(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         item {
-            Spacer(Modifier.height(16.dp))
-            Ring(storage.usedPct, "Storage used", "${fmt(storage.free)} free (${pct(storage.free, storage.total)}%)")
-            Text("${fmt(storage.used)} (${storage.usedPct}%) / ${fmt(storage.total)}",
-                style = MaterialTheme.typography.bodyMedium)
-            if (storage.usedPct >= 90) Text(
-                "Storage is ${storage.usedPct}% full. A nearly full phone slows down — clean junk and large files.",
-                Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
-            Spacer(Modifier.height(8.dp))
+            // Gradient hero (newest Material 3 expressive style), real numbers only.
+            val cs = MaterialTheme.colorScheme
+            Box(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(36.dp))
+                    .background(Brush.linearGradient(
+                        listOf(cs.primaryContainer, cs.secondaryContainer, cs.tertiaryContainer)))
+                    .padding(horizontal = 20.dp, vertical = 24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Surface(shape = RoundedCornerShape(50),
+                        color = if (storage.usedPct >= 90) cs.errorContainer else cs.surface.copy(alpha = 0.65f)) {
+                        Text(
+                            if (storage.usedPct >= 90) "Nearly full — clean soon"
+                            else if (storage.usedPct >= 75) "Getting full"
+                            else "Storage looks good",
+                            Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Ring(storage.usedPct, "Storage used", "${fmt(storage.free)} free (${pct(storage.free, storage.total)}%)")
+                    Text("${fmt(storage.used)} (${storage.usedPct}%) / ${fmt(storage.total)}",
+                        style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(16.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        listOf(
+                            "Free" to "${pct(storage.free, storage.total)}%",
+                            "RAM used" to "$ramPct%",
+                            "Own cache" to fmt(ownCache)
+                        ).forEach { (k, v) ->
+                            Surface(Modifier.weight(1f), shape = RoundedCornerShape(20.dp),
+                                color = cs.surface.copy(alpha = 0.65f)) {
+                                Column(Modifier.padding(vertical = 10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(v, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(k, style = MaterialTheme.typography.labelMedium,
+                                        color = cs.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                    if (storage.usedPct >= 90) Text(
+                        "Storage is ${storage.usedPct}% full. A nearly full phone slows down — clean junk and large files.",
+                        Modifier.padding(top = 12.dp), color = cs.error)
+                }
+            }
             if (busy) CircularProgressIndicator()
             if (msg.isNotEmpty()) Text(msg, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.primary)
+        }
+        item {
+            // PRIORITY: automatic system clear, first thing after the hero.
+            var autoOn by remember(refresh) { mutableStateOf(Prefs.auto(ctx)) }
+            Card(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+            ) {
+                Column(Modifier.padding(20.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Automatic system clear", style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold)
+                            Text(
+                                if (autoOn) "ON • Next run: " + SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
+                                    .format(Date(AutoClean.nextRun(ctx)))
+                                else "OFF • Turn on and Clean Rock cleans by itself on schedule",
+                                style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Switch(autoOn, { autoOn = it; Prefs.setAuto(ctx, it); AutoClean.schedule(ctx) })
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text("Automatic: own cache + safe junk (temp, log, thumbnails), real freed size in a notification. " +
+                        "Rooted phone: also trims every app's cache automatically. " +
+                        "Without root Android blocks background clearing of other apps' cache, so that part stays guided in Apps. " +
+                        "APK, large and duplicate files are never auto-deleted.",
+                        style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(12.dp))
+                    Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
+                        scope.launch { busy = true
+                            val freed = withContext(Dispatchers.IO) {
+                                var f = cleanOwnCache(ctx) + cleanSafeJunk()
+                                if (Prefs.rootTrim(ctx) && isRooted()) rootTrimCaches()
+                                f
+                            }
+                            Prefs.addCleaned(ctx, freed); Prefs.setLastClean(ctx, System.currentTimeMillis())
+                            msg = "System clear done. Freed ${fmt(freed)} measured."
+                            busy = false; refresh++
+                            CleanWidgetProvider.refreshAll(ctx) }
+                    }) { Text(if (busy) "Cleaning system…" else "Clean system now") }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = goAuto, modifier = Modifier.weight(1f)) { Text("Schedule") }
+                        OutlinedButton(onClick = {
+                            runCatching { ctx.startActivity(Intent("android.os.storage.action.MANAGE_STORAGE")) }
+                                .onFailure { runCatching { ctx.startActivity(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)) } }
+                                .onFailure { runCatching { ctx.startActivity(Intent(Settings.ACTION_SETTINGS)) } }
+                        }, modifier = Modifier.weight(1f)) { Text("System storage") }
+                    }
+                }
+            }
         }
         if (volumes.size > 1) item {
             Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
@@ -252,7 +388,7 @@ fun HomeTab(goApps: () -> Unit, goJunk: () -> Unit) {
         }
         item {
             InfoCard("Clear all app cache",
-                "Root: one tap clears every app's cache. No root: Clean Rock guides you app by app, or the optional helper taps Clear cache for you. Open the Apps tab.",
+                "Root: one tap clears every app's cache. No root: Clean Rock guides you app by app. Open the Apps tab.",
                 "Go to Apps") { goApps() }
         }
         item {
@@ -557,7 +693,7 @@ fun AppsTab() {
     var query by remember { mutableStateOf("") }
     var sort by remember { mutableStateOf("cache") }
     var msg by remember { mutableStateOf("") }
-    var confirmGuided by remember { mutableStateOf<Boolean?>(null) } // true = auto helper
+    var confirmGuided by remember { mutableStateOf(false) }
     var guidedTick by remember { mutableIntStateOf(0) }
     val access = hasUsageAccess(ctx)
     val storage = remember { runCatching { storageInfo() }.getOrDefault(StorageInfo(0, 0)) }
@@ -572,7 +708,7 @@ fun AppsTab() {
     }
     LaunchedEffect(Unit) { if (access && apps == null) load() }
 
-    // Guided queue: when the user (or helper) comes back from App info,
+    // Guided queue: when the user comes back from App info,
     // measure the real freed cache and open the next app.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -627,33 +763,29 @@ fun AppsTab() {
         }
     }
 
-    if (confirmGuided != null) {
-        val auto = confirmGuided == true
+    if (confirmGuided) {
         AlertDialog(
-            onDismissRequest = { confirmGuided = null },
+            onDismissRequest = { confirmGuided = false },
             title = { Text("Clear cache of ${cacheApps.size} apps?") },
             text = {
                 Text(
                     "Total cache now: ${fmt(totalCache)} (${pctText(totalCache, storage.total)} of storage).\n\n" +
-                    if (auto)
-                        "Clean Rock opens each app's App info and the helper taps Storage, then Clear cache, for you. It never taps Clear storage or Clear data, so your logins and files stay. You can stop any time from the Apps tab."
-                    else
-                        "Clean Rock opens each app's App info one by one. You tap Storage, then Clear cache, then come back — the next app opens by itself. Clean Rock measures the real freed size."
+                        "Clean Rock opens each app's App info one by one. You tap Storage, then Clear cache, then come back — the next app opens by itself. Clean Rock measures the real freed size. Never tap Clear storage, so your logins and files stay."
                 )
             },
             confirmButton = { TextButton(onClick = {
                 val queue = cacheApps.sortedByDescending { it.cache }
                     .map { GuidedClean.Item(it.pkg, it.label, it.cache) }
-                confirmGuided = null
+                confirmGuided = false
                 if (queue.isNotEmpty()) {
-                    GuidedClean.start(ctx, queue, auto)
+                    GuidedClean.start(ctx, queue)
                     msg = "Cleaning ${queue[0].label} (1/${queue.size})…"
                     guidedTick++
                     GuidedClean.markOpened(ctx)
                     openAppInfo(ctx, queue[0].pkg)
                 }
             }) { Text("Start") } },
-            dismissButton = { TextButton(onClick = { confirmGuided = null }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { confirmGuided = false }) { Text("Cancel") } }
         )
     }
 
@@ -684,16 +816,8 @@ fun AppsTab() {
                             msg = "Stopped. Freed so far: ${fmt(GuidedClean.freed(ctx))}."
                         }) { Text("Stop cleaning") }
                     } else {
-                        Button(enabled = cacheApps.isNotEmpty(), onClick = {
-                            if (GuidedClean.accessibilityEnabled(ctx)) confirmGuided = true
-                            else {
-                                msg = "First turn on the Clean Rock cache helper in Accessibility settings, then come back and tap again. It only taps Clear cache while cleaning runs."
-                                runCatching { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                            }
-                        }) { Text("Auto clear all (helper taps for me)") }
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedButton(enabled = cacheApps.isNotEmpty(), onClick = { confirmGuided = false }) {
-                            Text("Guided clear (I tap, app by app)")
+                        Button(enabled = cacheApps.isNotEmpty(), onClick = { confirmGuided = true }) {
+                            Text("Clear all app cache (guided, app by app)")
                         }
                         Spacer(Modifier.height(8.dp))
                         OutlinedButton(onClick = {
@@ -707,7 +831,7 @@ fun AppsTab() {
                         }) { Text("Root: clear all in one tap") }
                         Spacer(Modifier.height(4.dp))
                         Text("Android gives no normal app a direct button for other apps' cache. " +
-                            "These are the real ways: root, the helper tapping Clear cache for you, or guided tapping. " +
+                            "These are the real ways: root one-tap, or guided tapping app by app. " +
                             "Shizuku alone has no cache-clear API on stock Android.",
                             style = MaterialTheme.typography.bodySmall)
                     }
@@ -853,7 +977,7 @@ fun BoostTab(goApps: () -> Unit, goJunk: () -> Unit) {
         }
         item {
             InfoCard("1. Clear all app cache",
-                "Cache is the biggest safe win. Root one-tap, helper auto-tap, or guided — in the Apps tab.",
+                "Cache is the biggest safe win. Root one-tap or guided clear — in the Apps tab.",
                 "Go to Apps") { goApps() }
             InfoCard("2. Clean storage",
                 "Junk, large files, duplicates and empty folders with real percentages.",
@@ -949,14 +1073,14 @@ fun AutoTab() {
     var rootTrim by remember { mutableStateOf(Prefs.rootTrim(ctx)) }
     val (theme, setTheme) = LocalThemeState.current
     val version = remember {
-        runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrDefault("1.1.0")
+        runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrDefault("1.1.1")
     }
     LazyColumn(Modifier.fillMaxSize()) {
         item {
-            InfoCard("Automatic cache cleaning schedule",
+            InfoCard("Automatic system clear — schedule",
                 "At your chosen time Clean Rock clears its own cache and safe junk (temp, log, thumbnails). " +
                 "On rooted phones it can also trim every app's cache. Without root Android does not allow background clearing of other apps' cache — " +
-                "use Apps → Auto clear all for that, one tap. APK, large and duplicate files are never auto-deleted. " +
+                "use Apps → Clear all app cache (guided) for that. APK, large and duplicate files are never auto-deleted. " +
                 "You get a notification with the real freed size.")
             Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Column(Modifier.padding(16.dp)) {

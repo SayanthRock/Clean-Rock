@@ -12,15 +12,12 @@ android {
         applicationId = "dev.sayanthrock.cleanrock"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.1.0"
+        versionCode = 5
+        versionName = "1.1.1"
     }
 
-    // Local test keystore (not in git). Without it, CI falls back to the
-    // debug key so the APK still builds and installs for testing.
-    val testKeystore = file("../debug.keystore")
     signingConfigs {
-        if (testKeystore.exists()) create("testRelease") {
+        create("testRelease") {
             // Same test key that signed 1.0.1, so 1.0.2 installs as an update.
             // Owner must replace with a real keystore before publishing.
             storeFile = file("../debug.keystore")
@@ -32,7 +29,7 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (testKeystore.exists()) signingConfigs.getByName("testRelease") else signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("testRelease")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
