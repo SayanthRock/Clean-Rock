@@ -219,6 +219,101 @@ fun openAppInfo(ctx: Context, pkg: String) {
     }
 }
 
+
+fun openShizuku(ctx: Context) {
+    ctx.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+        ?.let { runCatching { ctx.startActivity(it) } }
+}
+
+fun installShizuku(ctx: Context) {
+    val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=moe.shizuku.privileged.api"))
+    runCatching { ctx.startActivity(market) }.onFailure {
+        runCatching {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW,
+                Uri.parse("https://play.google.com/store/apps/details?id=moe.shizuku.privileged.api")))
+        }
+    }
+}
+
+/** Stop / Pause-Resume / Skip, visible inside Clean Rock during auto-touch. */
+@Composable
+fun AutoTouchControls(onMsg: (String) -> Unit) {
+    var tick by remember { mutableIntStateOf(0) }
+    @Suppress("UNUSED_EXPRESSION") tick
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = {
+            AutoTouchControl.stop = true; AutoTouchControl.paused = false; tick++
+            onMsg("Stopping automatic clear…")
+        }, modifier = Modifier.weight(1f)) { Text("Stop / Cancel") }
+        OutlinedButton(onClick = {
+            AutoTouchControl.paused = !AutoTouchControl.paused; tick++
+            onMsg(if (AutoTouchControl.paused) "Paused. Tap Resume to continue."
+                  else "Resumed automatic clear.")
+        }, modifier = Modifier.weight(1f)) {
+            Text(if (AutoTouchControl.paused) "Resume" else "Pause")
+        }
+        OutlinedButton(onClick = {
+            AutoTouchControl.skip = true; AutoTouchControl.paused = false; tick++
+            onMsg("Skipping this app…")
+        }, modifier = Modifier.weight(1f)) { Text("Skip app") }
+    }
+    Text("Stop, Pause and Skip are also in the notification while Settings is open.",
+        style = MaterialTheme.typography.bodySmall)
+}
+
+/**
+ * One clear setup step when Shizuku is not ready: Android does not let
+ * a normal app tap Storage → Clear cache by itself. Shizuku (free,
+ * no root) is the way; guided tapping works right now without it.
+ */
+@Composable
+fun ShizukuSetupDialog(state: ShizukuState, onDismiss: () -> Unit, onGuided: () -> Unit) {
+    val ctx = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("One step for hands-free automatic clear") },
+        text = {
+            Text(
+                "Clean Rock will open each app, go to Storage, and tap Clear cache by itself, " +
+                "app after app. Android only allows those taps through Shizuku (free, no root) " +
+                "or root.\n\n" +
+                when (state) {
+                    ShizukuState.NOT_INSTALLED ->
+                        "Your step: 1) Install Shizuku (free). 2) Open Shizuku and Start it " +
+                        "(wireless debugging — Shizuku shows the steps). 3) Come back and tap " +
+                        "\"Clear cache automatically\" again. 4) Tap Allow once.\n\n" +
+                        "After that one time, automatic clear works with one tap. " +
+                        "You only start Shizuku again after a phone restart."
+                    ShizukuState.NOT_RUNNING ->
+                        "Shizuku is installed but not running. Your step: 1) Open Shizuku. " +
+                        "2) Tap Start (wireless debugging). 3) Come back and tap " +
+                        "\"Clear cache automatically\" again. 4) Tap Allow once if asked."
+                    else ->
+                        "Shizuku is running. Tap the automatic button again and tap Allow once."
+                } +
+                "\n\nNo Shizuku? Start guided now: Clean Rock opens each app one by one, " +
+                "you tap Storage → Clear cache, and the next app opens by itself. " +
+                "Clear storage is never tapped, so logins and files stay."
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (state == ShizukuState.NOT_INSTALLED) installShizuku(ctx) else openShizuku(ctx)
+                onDismiss()
+            }) {
+                Text(if (state == ShizukuState.NOT_INSTALLED) "Install Shizuku (free)"
+                     else "Open Shizuku — Start it")
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { onDismiss(); onGuided() }) { Text("Start guided now") }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        }
+    )
+}
+
 @Composable
 fun HomeTab(goApps: () -> Unit, goJunk: () -> Unit, goAuto: () -> Unit) {
     val ctx = LocalContext.current
@@ -227,6 +322,7 @@ fun HomeTab(goApps: () -> Unit, goJunk: () -> Unit, goAuto: () -> Unit) {
     var msg by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var topApps by remember { mutableStateOf<List<AppCache>?>(null) }
+    var setupState by remember { mutableStateOf<ShizukuState?>(null) }
     var today by remember { mutableStateOf<Map<String, TodayUsage>>(emptyMap()) }
     val storage = remember(refresh) { runCatching { storageInfo() }.getOrDefault(StorageInfo(0, 0)) }
     val volumes = remember(refresh) { storageVolumes(ctx) }
@@ -245,6 +341,25 @@ fun HomeTab(goApps: () -> Unit, goJunk: () -> Unit, goAuto: () -> Unit) {
             topApps = withContext(Dispatchers.IO) { appCaches(ctx) }
             today = withContext(Dispatchers.IO) { todayUsage(ctx) }
         }
+    }
+    GuidedResumeEffect(onMsg = { msg = it }, onDone = { refresh++ })
+    setupState?.let { st ->
+        ShizukuSetupDialog(st, onDismiss = { setupState = null }, onGuided = {
+            scope.launch {
+                val queue = withContext(Dispatchers.IO) {
+                    if (hasUsageAccess(ctx)) appCaches(ctx) else emptyList()
+                }.filter { it.cache > 0 && it.pkg !in Prefs.excluded(ctx) }
+                    .sortedByDescending { it.cache }
+                    .map { GuidedClean.Item(it.pkg, it.label, it.cache) }
+                if (queue.isEmpty()) msg = "No app cache found. Turn on Usage access in Apps."
+                else {
+                    GuidedClean.start(ctx, queue)
+                    msg = "Cleaning ${queue[0].label} (1/${queue.size})… tap Storage, then Clear cache."
+                    GuidedClean.markOpened(ctx)
+                    openAppInfo(ctx, queue[0].pkg)
+                }
+            }
+        })
     }
 
     LazyColumn(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -332,19 +447,51 @@ fun HomeTab(goApps: () -> Unit, goJunk: () -> Unit, goAuto: () -> Unit) {
                     Spacer(Modifier.height(12.dp))
                     Button(enabled = !busy, modifier = Modifier.fillMaxWidth().height(56.dp), onClick = {
                         scope.launch { busy = true
-                            msg = "Clearing cache automatically…"
+                            msg = "Automatic clear starting: app → Storage → Clear cache, app after app. Do not touch the screen. Stop is in the notification."
+                            val out = defaultAutoClear(ctx, topApps) { d, tot, label, freed ->
+                                scope.launch { msg = "Automatic clear $d/$tot • $label • freed ${fmt(freed)} so far" }
+                            }
+                            val r = out.result
+                            when {
+                                r != null -> {
+                                    Prefs.addCleaned(ctx, r.freedMeasured)
+                                    Prefs.setLastClean(ctx, System.currentTimeMillis())
+                                    msg = (if (r.stopped) "Automatic clear stopped. " else "Automatic clear done. ") +
+                                        "${r.done}/${r.total} apps cleared, ${r.skipped} skipped. " +
+                                        "Freed ${fmt(r.freedMeasured)} measured. Clear storage was never tapped." +
+                                        if (r.stopped) " Resume the rest in Apps." else ""
+                                }
+                                out.needsSetup != null -> {
+                                    msg = out.message.ifEmpty {
+                                        "One Shizuku step is needed for hands-free automatic clear."
+                                    }
+                                    setupState = out.needsSetup
+                                }
+                                else -> msg = out.message
+                            }
+                            busy = false; refresh++
+                            CleanWidgetProvider.refreshAll(ctx) }
+                    }) { Text(if (busy) "Clearing automatically…" else "Clear cache automatically", fontWeight = FontWeight.Bold) }
+                    Text("Default: opens each app → Storage → Clear cache by itself (Shizuku/root). " +
+                        "Stop, Pause and Skip stay in the notification.",
+                        style = MaterialTheme.typography.bodySmall)
+                    if (busy) AutoTouchControls { msg = it }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
+                        scope.launch { busy = true
+                            msg = "Quick trim clearing…"
                             val r = quickAutoClear(ctx, allowShizukuPrompt = true)
                             Prefs.addCleaned(ctx, r.freedMeasured)
                             Prefs.setLastClean(ctx, System.currentTimeMillis())
                             msg = when (r.method) {
-                                "root" -> "Automatic clear done (root). Freed ${fmt(r.freedMeasured)} measured."
-                                "shizuku" -> "Automatic clear done (Shizuku). Freed ${fmt(r.freedMeasured)} measured."
-                                else -> "Own cache + junk cleared. Freed ${fmt(r.freedMeasured)} measured." +
-                                    if (r.cacheBefore > 0) " Other apps' cache (${fmt(r.cacheBefore)}) needs Shizuku/root or guided clear in Apps." else ""
-                            } + if (r.detail.isNotEmpty() && r.method == "own+junk") " (${r.detail})" else ""
+                                "root" -> "Quick trim done (root). Freed ${fmt(r.freedMeasured)} measured."
+                                "shizuku" -> "Quick trim done (Shizuku). Freed ${fmt(r.freedMeasured)} measured."
+                                else -> "Own cache + junk cleared. Freed ${fmt(r.freedMeasured)} measured. " +
+                                    "For every app, use the automatic button above (Shizuku step) or guided clear."
+                            }
                             busy = false; refresh++
                             CleanWidgetProvider.refreshAll(ctx) }
-                    }) { Text(if (busy) "Clearing automatically…" else "Clear cache automatically — quick", fontWeight = FontWeight.Bold) }
+                    }) { Text("Quick trim (no screen tapping)") }
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = goAuto, modifier = Modifier.weight(1f)) { Text("Schedule") }
@@ -471,12 +618,13 @@ fun HomeTab(goApps: () -> Unit, goJunk: () -> Unit, goAuto: () -> Unit) {
                 when (state) {
                     ShizukuState.READY -> "Shizuku is ready. The quick button above and the schedule clear every app's cache automatically through Shizuku. Apps tab also has auto-touch clear (the phone taps Storage → Clear cache itself)."
                     ShizukuState.NEED_PERMISSION -> "Shizuku is running. Tap Allow once, then cache clears automatically — no app-by-app tapping."
-                    ShizukuState.NOT_RUNNING -> "Shizuku is installed but not running. Open Shizuku and start it (wireless debugging), then come back."
-                    ShizukuState.NOT_INSTALLED -> "Install Shizuku (free) and start it once: then Clean Rock can clear every app's cache automatically, without root. Without Shizuku/root, Android only allows guided clearing."
+                    ShizukuState.NOT_RUNNING -> "Shizuku is installed but not running. Step: open Shizuku, tap Start (wireless debugging), come back, tap Clear cache automatically, Allow once."
+                    ShizukuState.NOT_INSTALLED -> "Step: install Shizuku (free), open it and Start it (wireless debugging), come back, tap Clear cache automatically, Allow once. After that, one tap clears app → Storage → Clear cache by itself, without root."
                 },
                 when (state) {
                     ShizukuState.NEED_PERMISSION -> "Allow Shizuku"
-                    ShizukuState.NOT_RUNNING -> "Open Shizuku"
+                    ShizukuState.NOT_RUNNING -> "Open Shizuku — Start it"
+                    ShizukuState.NOT_INSTALLED -> "Install Shizuku (free)"
                     else -> null
                 }) {
                 if (state == ShizukuState.NEED_PERMISSION) {
@@ -487,9 +635,10 @@ fun HomeTab(goApps: () -> Unit, goJunk: () -> Unit, goAuto: () -> Unit) {
                         } else msg = "Shizuku permission was not allowed."
                         shizukuTick++
                     }
+                } else if (state == ShizukuState.NOT_INSTALLED) {
+                    installShizuku(ctx)
                 } else {
-                    ctx.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
-                        ?.let { ctx.startActivity(it) }
+                    openShizuku(ctx)
                 }
             }
         }
@@ -1368,6 +1517,8 @@ fun AppsTab() {
     var msg by remember { mutableStateOf("") }
     var confirmGuided by remember { mutableStateOf(false) }
     var guidedTick by remember { mutableIntStateOf(0) }
+    var setupState by remember { mutableStateOf<ShizukuState?>(null) }
+    var excludeTick by remember { mutableIntStateOf(0) }
     val access = hasUsageAccess(ctx)
     val storage = remember { runCatching { storageInfo() }.getOrDefault(StorageInfo(0, 0)) }
 
@@ -1422,6 +1573,10 @@ fun AppsTab() {
             dismissButton = { TextButton(onClick = { confirmGuided = false }) { Text("Cancel") } }
         )
     }
+    setupState?.let { st ->
+        ShizukuSetupDialog(st, onDismiss = { setupState = null },
+            onGuided = { confirmGuided = true })
+    }
 
     LazyColumn(Modifier.fillMaxSize()) {
         item {
@@ -1450,69 +1605,95 @@ fun AppsTab() {
                             msg = "Stopped. Freed so far: ${fmt(GuidedClean.freed(ctx))}."
                         }) { Text("Stop cleaning") }
                     } else {
-                        Button(enabled = cacheApps.isNotEmpty(), onClick = { confirmGuided = true }) {
-                            Text("Clear all app cache (guided, app by app)")
+                        Button(enabled = !busy && cacheApps.isNotEmpty(),
+                            modifier = Modifier.fillMaxWidth().height(52.dp), onClick = {
+                            scope.launch { busy = true
+                                msg = "Automatic clear starting: app → Storage → Clear cache, app after app. Do not touch the screen. Stop is in the notification."
+                                val out = defaultAutoClear(ctx, cacheApps) { d, tot, label, freed ->
+                                    scope.launch { msg = "Automatic clear $d/$tot • $label • freed ${fmt(freed)} so far" }
+                                }
+                                val r = out.result
+                                when {
+                                    r != null -> {
+                                        Prefs.addCleaned(ctx, r.freedMeasured)
+                                        Prefs.setLastClean(ctx, System.currentTimeMillis())
+                                        msg = (if (r.stopped) "Automatic clear stopped. " else "Automatic clear done. ") +
+                                            "${r.done}/${r.total} apps cleared, ${r.skipped} skipped. " +
+                                            "Freed ${fmt(r.freedMeasured)} measured. Clear storage was never tapped."
+                                    }
+                                    out.needsSetup != null -> {
+                                        msg = out.message.ifEmpty {
+                                            "One Shizuku step is needed for hands-free automatic clear."
+                                        }
+                                        setupState = out.needsSetup
+                                    }
+                                    else -> msg = out.message
+                                }
+                                busy = false; load() }
+                        }) { Text("Clear cache automatically", fontWeight = FontWeight.Bold) }
+                        Text("Default flow: each app opens, Storage opens, Clear cache is tapped by the phone itself. " +
+                            "Excluded apps are skipped. Stop / Pause / Skip are in the notification and below.",
+                            style = MaterialTheme.typography.bodySmall)
+                        if (busy) AutoTouchControls { msg = it }
+                        val resumePkgs = remember(guidedTick, apps) { Prefs.resumeQueue(ctx) }
+                        if (!busy && resumePkgs.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                                scope.launch { busy = true
+                                    val byPkg = (apps ?: withContext(Dispatchers.IO) { appCaches(ctx) })
+                                        .associateBy { it.pkg }
+                                    val queue = resumePkgs.mapNotNull { byPkg[it] }
+                                        .filter { it.cache > 0 }
+                                    if (queue.isEmpty()) {
+                                        Prefs.setResumeQueue(ctx, emptyList())
+                                        msg = "Nothing left to resume — those caches are already clear."
+                                        busy = false
+                                    } else {
+                                        msg = "Resuming automatic clear (${queue.size} apps left)…"
+                                        val out = defaultAutoClear(ctx, queue) { d, tot, label, freed ->
+                                            scope.launch { msg = "Automatic clear $d/$tot • $label • freed ${fmt(freed)} so far" }
+                                        }
+                                        val r = out.result
+                                        when {
+                                            r != null -> {
+                                                Prefs.addCleaned(ctx, r.freedMeasured)
+                                                msg = (if (r.stopped) "Stopped again. " else "Resume done. ") +
+                                                    "${r.done}/${r.total} apps cleared. Freed ${fmt(r.freedMeasured)} measured."
+                                            }
+                                            out.needsSetup != null -> setupState = out.needsSetup
+                                            else -> msg = out.message
+                                        }
+                                        busy = false; guidedTick++; load()
+                                    }
+                                }
+                            }) { Text("Resume automatic clear (${resumePkgs.size} apps left)") }
                         }
                         Spacer(Modifier.height(8.dp))
-                        OutlinedButton(onClick = {
+                        OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
                             scope.launch { busy = true
-                                val (ok, out) = withContext(Dispatchers.IO) {
-                                    if (!isRooted()) false to "Root not available on this phone. Use Auto or Guided clear above."
-                                    else rootTrimCaches()
-                                }
-                                msg = if (ok) "Root done. All app caches trimmed." else out
-                                busy = false; load() }
-                        }) { Text("Root: clear all in one tap") }
-                        Spacer(Modifier.height(8.dp))
-                        Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
-                            scope.launch { busy = true
-                                msg = "Clearing cache automatically…"
+                                msg = "Quick trim clearing…"
                                 val r = quickAutoClear(ctx, allowShizukuPrompt = true)
                                 Prefs.addCleaned(ctx, r.freedMeasured)
                                 Prefs.setLastClean(ctx, System.currentTimeMillis())
                                 msg = when (r.method) {
-                                    "root" -> "Automatic clear done (root). Freed ${fmt(r.freedMeasured)} measured."
-                                    "shizuku" -> "Automatic clear done (Shizuku). Freed ${fmt(r.freedMeasured)} measured."
-                                    else -> "Own cache + junk cleared (${fmt(r.freedMeasured)}). Other apps' cache needs Shizuku/root, auto-touch below, or guided clear."
+                                    "root" -> "Quick trim done (root). Freed ${fmt(r.freedMeasured)} measured."
+                                    "shizuku" -> "Quick trim done (Shizuku). Freed ${fmt(r.freedMeasured)} measured."
+                                    else -> "Own cache + junk cleared (${fmt(r.freedMeasured)}). " +
+                                        "For every app, use the automatic button above (Shizuku step) or guided clear below."
                                 }
                                 busy = false; load() }
-                        }) { Text("Clear cache automatically — quick", fontWeight = FontWeight.Bold) }
+                        }) { Text("Quick trim (no screen tapping)") }
                         Spacer(Modifier.height(8.dp))
-                        OutlinedButton(enabled = !busy && cacheApps.isNotEmpty(), onClick = {
-                            scope.launch { busy = true
-                                val queue = cacheApps.sortedByDescending { it.cache }
-                                msg = "Auto-touch starting… the phone will tap Storage → Clear cache itself. Do not touch the screen."
-                                val result = withContext(Dispatchers.IO) {
-                                    val progress: (Int, Int, String, Long) -> Unit = { d, t, label, freed ->
-                                        scope.launch { msg = "Auto-touch $d/$t • $label • freed ${fmt(freed)} so far" }
-                                    }
-                                    when {
-                                        Prefs.rootTrim(ctx) && isRooted() ->
-                                            autoTouchClear(ctx, queue, RootShell(), progress)
-                                        shizukuState(ctx) == ShizukuState.READY ->
-                                            withShizukuShell(ctx, 900) { shell ->
-                                                autoTouchClear(ctx, queue, shell, progress)
-                                            }
-                                        else -> null
-                                    }
-                                }
-                                msg = if (result == null)
-                                    "Auto-touch needs Shizuku running + allowed, or root. Start Shizuku, allow Clean Rock, then try again. (The accessibility way made Play Protect block installing Clean Rock, so it is not used.)"
-                                else "Auto-touch done: ${result.done}/${result.total} apps cleared, ${result.skipped} skipped. Freed ${fmt(result.freedMeasured)} measured. Clear storage was never tapped."
-                                if (result != null) {
-                                    Prefs.addCleaned(ctx, result.freedMeasured)
-                                    Prefs.setLastClean(ctx, System.currentTimeMillis())
-                                }
-                                busy = false; load() }
-                        }) { Text("Auto-touch clear (phone taps itself)") }
-                        if (busy) {
-                            Spacer(Modifier.height(6.dp))
-                            OutlinedButton(onClick = { autoTouchStop = true }) { Text("Stop auto-touch") }
+                        OutlinedButton(enabled = cacheApps.isNotEmpty(),
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { confirmGuided = true }) {
+                            Text("Guided clear (you tap Clear cache)")
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text("Android gives no normal app a direct button for other apps' cache. Real automatic ways: " +
-                            "root or Shizuku (quick button), auto-touch through root/Shizuku (screen touched by the phone itself, " +
-                            "only Clear cache is tapped — never Clear storage), or guided tapping app by app.",
+                        Text("Android gives no normal app a direct button for other apps' cache. " +
+                            "Hands-free taps need Shizuku (free, no root) or root; the accessibility way " +
+                            "made Play Protect block installing Clean Rock, so it is not used. " +
+                            "Only Clear cache is ever tapped — never Clear storage.",
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -1574,6 +1755,13 @@ fun AppsTab() {
                         Column(horizontalAlignment = Alignment.End) {
                             Text(fmt(a.cache), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                             Text("${pctText(a.cache, totalCache)} of cache", style = MaterialTheme.typography.bodySmall)
+                            @Suppress("UNUSED_EXPRESSION") excludeTick
+                            val excluded = a.pkg in Prefs.excluded(ctx)
+                            TextButton(onClick = {
+                                Prefs.setExcluded(ctx, a.pkg, !excluded); excludeTick++
+                                msg = if (!excluded) "${a.label} excluded from automatic clear."
+                                      else "${a.label} included in automatic clear again."
+                            }) { Text(if (excluded) "Excluded — include" else "Exclude") }
                         }
                     }
                     if (a.cache > 0) { Spacer(Modifier.height(6.dp)); PctBar(a.cache, totalCache) }
