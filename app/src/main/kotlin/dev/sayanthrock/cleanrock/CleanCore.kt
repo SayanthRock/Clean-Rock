@@ -40,6 +40,17 @@ object Prefs {
     fun setLastClean(c: Context, v: Long) = p(c).edit().putLong("last", v).apply()
     fun totalCleaned(c: Context) = p(c).getLong("total", 0L)
     fun addCleaned(c: Context, v: Long) = p(c).edit().putLong("total", totalCleaned(c) + v).apply()
+    fun excluded(c: Context): Set<String> =
+        (p(c).getString("excludedApps", "") ?: "").split(",").filter { it.isNotBlank() }.toSet()
+    fun setExcluded(c: Context, pkg: String, excluded: Boolean) {
+        val s = excluded(c).toMutableSet()
+        if (excluded) s.add(pkg) else s.remove(pkg)
+        p(c).edit().putString("excludedApps", s.joinToString(",")).apply()
+    }
+    fun resumeQueue(c: Context): List<String> =
+        (p(c).getString("autoResumeQueue", "") ?: "").split(",").filter { it.isNotBlank() }
+    fun setResumeQueue(c: Context, pkgs: List<String>) =
+        p(c).edit().putString("autoResumeQueue", pkgs.joinToString(",")).apply()
     fun autoHour(c: Context) = p(c).getInt("autoHour", 3)
     fun setAutoHour(c: Context, v: Int) = p(c).edit().putInt("autoHour", v.coerceIn(0, 23)).apply()
 }
